@@ -9,7 +9,7 @@
 // OT, food, tea and incentive were never used in the saved history (all amounts 0), so their rules are
 // settings with standard defaults: OT at twice the ordinary hourly wage (Factories Act s.59), allowances per present day.
 export type SalaryRules={monthlyDivisor:'30'|'monthDays'|'26';pfEmployeePct:number;pensionPct:number;pfWageLimit:number;pensionWageLimit:number;esiEmployeePct:number;esiEmployerPct:number;esiRounding:'ceil'|'round';useRate2ForPf:boolean;
- otRateType:'double'|'single'|'fixed';otHoursPerDay:number;otBands:boolean;allowanceBasis:'present'|'payable'|'month';allowancesInEsi:boolean};
+ otRateType:'double'|'single'|'fixed';otMultiplier?:number;otHoursPerDay:number;otBands:boolean;allowanceBasis:'present'|'payable'|'month';allowancesInEsi:boolean};
 export type EngineHead={code:string;label:string;rate1:number;rate2:number;pf:boolean;esi:boolean};
 export type EngineAllowance={label:string;on:boolean;rate:number};
 // arrears: amount added to a head's earning (by head label); pfWages / esiWages: wages entered by hand in place of the calculated ones.
@@ -42,9 +42,9 @@ export function computeSalary(input:EngineInput,rules:SalaryRules):EngineResult{
  // Overtime: hours × hourly rate; ordinary hourly wage = daily wage ÷ hours per day (daily wage = monthly rate ÷ divisor for monthly-rated staff).
  let ot={hours:0,hourlyRate:0,amount:0};
  if(input.ot?.on&&input.ot.hours>0){const rate=input.heads.reduce((s,h)=>s+h.rate1,0);const dailyWage=daily?rate:rate/divisor;const ordinary=dailyWage/rules.otHoursPerDay;
-  const hourlyRate=rules.otRateType==='fixed'?input.ot.fixedRate:ordinary*(rules.otRateType==='double'?2:1);ot={hours:input.ot.hours,hourlyRate:r2(hourlyRate),amount:roundToEven(hourlyRate*input.ot.hours)};
+  const hourlyRate=rules.otRateType==='fixed'?input.ot.fixedRate:ordinary*(rules.otMultiplier??(rules.otRateType==='double'?2:1));ot={hours:input.ot.hours,hourlyRate:r2(hourlyRate),amount:roundToEven(hourlyRate*input.ot.hours)};
   earnings.push({label:'O.T. Amount',amount:ot.amount,pf:false,esi:input.ot.esiOnOt,rate2:0});
-  steps.push(`OT ${input.ot.hours} h × ₹${ot.hourlyRate}/h (${rules.otRateType==='fixed'?'employee O.T. rate':`${rules.otRateType==='double'?'twice':'once'} the ordinary hourly wage, ${rules.otHoursPerDay} h a day`}) = ${ot.amount}`);}
+  steps.push(`OT ${input.ot.hours} h × ₹${ot.hourlyRate}/h (${rules.otRateType==='fixed'?'employee O.T. rate':`${rules.otMultiplier!=null?rules.otMultiplier+' times':rules.otRateType==='double'?'twice':'once'} the ordinary hourly wage, ${rules.otHoursPerDay} h a day`}) = ${ot.amount}`);}
  for(const a of input.allowances||[]){if(!a.on||a.rate<=0)continue;const qty=rules.allowanceBasis==='month'?1:rules.allowanceBasis==='payable'?input.payableDays:(input.presentDays??input.payableDays);const amount=roundToEven(a.rate*qty);
   earnings.push({label:a.label,amount,pf:false,esi:rules.allowancesInEsi,rate2:0});steps.push(`${a.label} = ₹${a.rate} × ${rules.allowanceBasis==='month'?'1 month':`${qty} ${rules.allowanceBasis==='payable'?'payable':'present'} days`} = ${amount}`);}
  const gross=earnings.reduce((s,e)=>s+e.amount,0);

@@ -1,3 +1,4 @@
+import {activeRules} from '@/lib/rules';
 'use client';
 import {useEffect,type ReactNode} from 'react';
 import {useQueries} from '@tanstack/react-query';
@@ -67,9 +68,10 @@ const flagged=(ctx:ReportContext,e:Employee)=>pfOn(ctx,e)||!!extraOf(ctx,e)?.pfN
 const isPfMember=(ctx:ReportContext,e:Employee)=>flagged(ctx,e)||deduction(ctx.salaries.get(e.id),'PF')>0;
 // EPFO administration charges (A/c 2): the rate, with a minimum of Rs 500 a month when anyone contributed (since June 2018);
 // none when the rate is set to 0.
-const AC2_MIN=500;
+// The minimum of the A/c 2 admin charge is a company setting (Company HR & Payroll Rules > Provident fund reports, lib/rules.ts).
+const AC2_MIN=()=>activeRules().pfAdminMin;
 function totalsOf(lines:PfLine[],r:Rates){const m=lines.filter(l=>l.member);const epfW=sum(m,'wages'),epsW=sum(m,'epsWages'),edliW=sum(m,'edliWages');
- const ac1ee=sum(m,'ee')+sum(m,'vpf'),ac1er=sum(m,'er'),ac10=sum(m,'eps'),ac2=m.length&&r.ac2>0?Math.max(AC2_MIN,Math.round(epfW*r.ac2/100)):0,ac21=Math.round(edliW*r.ac21/100),ac22=Math.round(edliW*r.ac22/100);
+ const ac1ee=sum(m,'ee')+sum(m,'vpf'),ac1er=sum(m,'er'),ac10=sum(m,'eps'),ac2=m.length&&r.ac2>0?Math.max(AC2_MIN(),Math.round(epfW*r.ac2/100)):0,ac21=Math.round(edliW*r.ac21/100),ac22=Math.round(edliW*r.ac22/100);
  return {members:m.length,epsMembers:m.filter(l=>l.epsWages>0).length,epfW,epsW,edliW,ac1ee,ac1er,ac10,ac2,ac21,ac22,total:ac1ee+ac1er+ac10+ac2+ac21+ac22};}
 
 // Original salary slips (PF wages) and saved salaries of other months are loaded by the report pages themselves.

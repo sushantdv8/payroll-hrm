@@ -3,22 +3,56 @@ import type {SalarySnapshot} from './backup';
 import type {HrRecord,HrSettings} from './hrm';
 import {minutesValue} from './hrm';
 import {realResignDate} from './report-utils';
-import {punchText} from './multi-punch';
+import {punchTextMarked} from './multi-punch';
+import {afterShiftMinutes,otAdjustment,dayConflicts,withTotals} from './time-calc';
+import {rulesFrom} from './rules';
 import {loanOutstanding} from './hr-loan';
 import {calculateSettlement} from './hr-settlement';
 import {coreReportChoices,buildCoreHrReport} from './hr-core-reports';
 export type HrReport={title:string;columns:string[];rows:(string|number)[][];summary:Record<string,string|number>;note?:string;slips?:{title:string;details:(string|number)[][];earnings:(string|number)[][];deductions:(string|number)[][];gross:number;deduction:number;net:number}[]};
-export const hrReportChoices=[...coreReportChoices,['multi-punch','Multi Punch'],['early','Early Going'],['short','Short Hours'],['late','Late Coming'],['overtime','Overtime'],['salary200','200 Hours Salary Sheet'],['leave','Leave Calendar / Balance'],['holiday','Holiday Calendar'],['finance','Annual Salary Finance'],['expenses','Employee Expenses'],['campaign','Campaign Working & Cost'],['increment','Salary Increment History'],['appraisal','Appraisal / KPI'],['recruitment','Recruitment Pipeline'],['documents','Documents / Expiry'],['fnf','Full & Final'],['employee-history','Employee History']] as const;
+export const hrReportChoices=[...coreReportChoices,['multi-punch','Multi Punch'],['early','Early Going'],['short','Short Hours'],['late','Late Coming'],['overtime','Overtime'],['ot-adjust','OT Adjustment (extra vs short hours)'],['consistency','Attendance Consistency Check'],['salary200','200 Hours Salary Sheet'],['leave','Leave Calendar / Balance'],['holiday','Holiday Calendar'],['finance','Annual Salary Finance'],['expenses','Employee Expenses'],['campaign','Campaign Working & Cost'],['increment','Salary Increment History'],['appraisal','Appraisal / KPI'],['recruitment','Recruitment Pipeline'],['documents','Documents / Expiry'],['fnf','Full & Final'],['employee-history','Employee History']] as const;
 const nr=(n:number)=>Math.round(n*100)/100;
 const sv=(r:HrRecord,k:string)=>String(r.data[k]??'');
 export function buildHrReport(kind:string,employees:Employee[],attendance:AttendanceMonth[],salaries:SalarySnapshot[],records:HrRecord[],settings:HrSettings,options:{from:string;to:string;group:string;campaignId?:string},holidays:{date:string;name:string;type:string;locations:string[]}[]=[],audit:{employeeId:string;date:string;action:string;actor:string}[]=[],salaryModes:Record<string,string>={}):HrReport{
  const core=buildCoreHrReport(kind,employees,attendance,salaries,records,options.from,options.to);if(core)return core;
  const byEmp=new Map(employees.map(e=>[e.id,e])),own=records.filter(r=>!r.employeeId||byEmp.has(r.employeeId)),report:HrReport={title:hrReportChoices.find(r=>r[0]===kind)?.[1]||kind,columns:[],rows:[],summary:{Employees:employees.length}};
  const identity=(id:string)=>{const e=byEmp.get(id);return [e?.paycode||'',e?.name||'',e?.department||'',e?.location||''];};
+ if(kind==='ot-adjust'){
+  // Monthly OT adjustment (rules.ts otAdjust): extra hours + tailors' night-duty credit first cover the short hours; only the positive balance is payable OT. Every step has its own column.
+  const rules=rulesFrom(settings),h=(m:number)=>nr(m/60);
+  report.columns=['Paycode','Employee','Department','Unit','Month','Regular hours','Gross extra / OT hours','Short hours','Night-duty days (tailor)','Night-duty credit hours (tailor)','Extra P-Time hours (tailor)','Adjustment (covers short hours)','Net OT balance','Payable OT hours','Short hours not covered'];
+  const sum={extra:0,short:0,night:0,adjustment:0,payable:0};
+  for(const a of attendance){
+   const days=a.days.filter(d=>{const date=a.month+'-'+String(d.day).padStart(2,'0');return date>=options.from&&date<=options.to;});if(!days.length)continue;
+   const r=otAdjustment(days,rules.otAdjust);if(!(r.regular||r.extra||r.short||r.nightCredit))continue;
+   sum.extra+=r.extra;sum.short+=r.short;sum.night+=r.nightCredit;sum.adjustment+=r.adjustment;sum.payable+=r.payable;
+   report.rows.push([...identity(a.employeeId),a.month,h(r.regular),h(r.extra),h(r.short),r.nightDays,h(r.nightCredit),h(r.pCredit),h(r.adjustment),h(r.net),h(r.payable),h(r.shortLeft)]);
+  }
+  report.rows.sort((x,y)=>String(x[0]).localeCompare(String(y[0]),undefined,{numeric:true})||String(x[4]).localeCompare(String(y[4])));
+  report.summary={Employees:new Set(report.rows.map(r=>r[0])).size,'Gross extra / OT hours':h(sum.extra),'Short hours':h(sum.short),'Night-duty credit hours':h(sum.night),'Adjustment':h(sum.adjustment),'Payable OT hours':h(sum.payable),Mode:rules.otAdjust==='net'?'Net: extra covers short hours first':'None: all extra hours are payable'};
+  report.note='Time worked after 6:00 PM is the gross extra / OT time and is never counted as regular hours (regular hours = work hours - the time after 6:00 PM; short hours = the required hours the regular hours lack). Pool = gross extra / OT hours + night-duty credit. Adjustment = the smaller of the pool and the short hours. Net OT balance = pool - adjustment; only a positive balance is payable. Change the method in Rules Manager > Monthly OT adjustment.';
+  return report;
+ }
+ if(kind==='consistency'){
+  // What in the saved attendance does not agree with itself: status vs hours, punches vs status, hours vs the punch list, monthly totals vs the days (imported months keep the original software's figures and are not checked).
+  const rules=rulesFrom(settings);let checked=0;
+  report.columns=['Paycode','Employee','Department','Unit','Date','Status','Actual work hours','Conflict'];
+  for(const a of attendance){
+   if(a.sourceDataset)continue;checked++;
+   for(const d of a.days){const date=a.month+'-'+String(d.day).padStart(2,'0');if(date<options.from||date>options.to)continue;
+    for(const c of dayConflicts(d,rules.tolerance))report.rows.push([...identity(a.employeeId),date,d.first+'-'+d.second,nr(minutesValue(d.workHours)/60),c]);}
+   const stored=a.totals,fresh=withTotals(a).totals;
+   for(const k of ['worked','weeklyOff','holiday','leave','payable','absent'] as const){const s=stored[k],f=fresh[k];if(typeof s==='number'&&typeof f==='number'&&Math.abs(s-f)>0.01&&a.month+'-31'>=options.from&&a.month+'-01'<=options.to)report.rows.push([...identity(a.employeeId),a.month,'month',0,`Monthly total ${k} is ${s} but the days give ${f}`]);}
+  }
+  report.rows.sort((x,y)=>String(x[0]).localeCompare(String(y[0]),undefined,{numeric:true})||String(x[4]).localeCompare(String(y[4])));
+  report.summary={'Employee-months checked':checked,Conflicts:report.rows.length,Employees:new Set(report.rows.map(r=>r[0])).size};
+  report.note='A conflict means one part of the saved attendance disagrees with another (for example A-A with a full day of hours). Daily, Monthly, Present and Absent reports read the same saved days, so a conflict listed here is the day to correct. Differences up to the tolerance in Rules Manager are not listed.';
+  return report;
+ }
  if(['multi-punch','early','short','late','overtime'].includes(kind)){
-  report.columns=['Paycode','Employee','Department','Unit','Date','Shift','Individual punches','First IN','Last OUT','Actual work hours','Outside hours','Late hours','Early hours','Short hours','Extra hours','OT hours','Punch errors'];
+  report.columns=['Paycode','Employee','Department','Unit','Date','Shift','Individual punches','First IN','Last OUT','Actual work hours','Outside hours','Late hours','Early hours','Short hours','Extra hours','OT hours','Tailor night-duty credit hours','Tailor extra P-Time hours','Night-duty extra deduction hours','Time after 6 PM (OT) hours','Punch errors'];
   for(const a of attendance)for(const d of a.days){const date=a.month+'-'+String(d.day).padStart(2,'0');if(date<options.from||date>options.to)continue;const field=kind==='early'?d.earlyHours:kind==='short'?d.shortHours:kind==='late'?d.late:kind==='overtime'?d.ot:'';if(kind!=='multi-punch'&&!minutesValue(field))continue;
-   report.rows.push([...identity(a.employeeId),date,d.shift,punchText(d.punches||[]),d.manualIn||d.machineIn||'',d.manualOut||d.machineOut||'',nr(minutesValue(d.workHours)/60),nr(minutesValue(d.outsideHours)/60),nr(minutesValue(d.late)/60),nr(minutesValue(d.earlyHours)/60),nr(minutesValue(d.shortHours)/60),nr(minutesValue(d.extraHours)/60),nr(minutesValue(d.ot)/60),(d.punchIssues||[]).join('; ')]);}
+   report.rows.push([...identity(a.employeeId),date,d.shift,punchTextMarked(d.punches||[]),d.manualIn||d.machineIn||'',d.manualOut||d.machineOut||'',nr(minutesValue(d.workHours)/60),nr(minutesValue(d.outsideHours)/60),nr(minutesValue(d.late)/60),nr(minutesValue(d.earlyHours)/60),nr(minutesValue(d.shortHours)/60),nr(minutesValue(d.extraHours)/60),nr(minutesValue(d.ot)/60),nr(minutesValue(d.nightCredit)/60),nr(minutesValue(d.pCredit)/60),nr(minutesValue(d.nightDeductHours)/60),nr((afterShiftMinutes(d)??0)/60),[...(d.punchIssues||[]),...(d.unmatchedPunch?['Unmatched punch '+d.unmatchedPunch+' (not in the hours)']:[])].join('; ')]);}
   report.summary['Working hours']=nr(report.rows.reduce((s,r)=>s+Number(r[9]),0));report.summary['Outside hours']=nr(report.rows.reduce((s,r)=>s+Number(r[10]),0));report.note='Punches imported earlier as a single IN/OUT pair cannot reconstruct intermediate punches. New imports preserve the full list. Incomplete pairs are flagged for correction.';return report;
  }
  if(kind==='salary200'){report.columns=['Paycode','Employee','Department','Unit','Month','Required month hours','Actual hours','Salary basis hours','Paid leave hours','Short hours','Late hours','Early hours','Paid days','Gross','PF','ESI','Loan / Advance','TDS','Total deduction','Net'];

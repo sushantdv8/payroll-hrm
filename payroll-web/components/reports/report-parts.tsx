@@ -30,11 +30,18 @@ export function tablePages(ctx:ReportContext,{key,title,subtitle,columns,rows,pe
     <tbody>{part.map(i=><tr key={i} className={tail&&group?.[i]!=null?'rpt-group-row':''}>{list[i].map((cell,j)=><td key={j} className={columns[j]?.cls}>{cell}</td>)}</tr>)}
      {tail&&p===parts.length-1&&totals&&<tr>{totals.map((cell,j)=><td key={j} className={columns[j]?.cls}><b>{cell}</b></td>)}</tr>}</tbody></table>
    {tail&&p===parts.length-1&&footer}</>}));};
- const pages=build(rows);
+ // On screen the whole table is one continuous sheet (no pages); the pages above are what is printed.
+ const web=<>
+   <Header ctx={ctx} title={title} subtitle={subtitle}/>
+   <table><thead><tr>{columns.map((c,i)=><th key={i} className={c.cls} style={c.w?{width:c.w}:undefined}>{c.h}</th>)}</tr></thead>
+    <tbody>{rows.map((r,i)=><tr key={i} className={group?.[i]!=null?'rpt-group-row':''}>{r.map((cell,j)=><td key={j} className={columns[j]?.cls}>{cell}</td>)}</tr>)}
+     {totals&&<tr>{totals.map((cell,j)=><td key={j} className={columns[j]?.cls}><b>{cell}</b></td>)}</tr>}</tbody></table>
+   {footer}</>;
+ const pages=build(rows).map((p,i)=>i===0?{...p,web}:p);
  if(smart===false||group)return pages;   // a table with group rows inside is not a flat list of records
  const table:SmartTable={key,title,subtitle,fileName:`${title.replace(/[^A-Za-z0-9]+/g,'_')}_${ctx.date||ctx.from||ctx.month||''}`.replace(/_$/,''),columns,rows:smartRows||rows,smart:smart||undefined,
   pagesFor:(list,note)=>build(list,false,key+'-v',note)};   // printing the rows on screen: no totals row, no footer note - they belong to the whole report
- return pages.map(p=>({...p,table}));
+ return pages.map(p=>({...p,table}));   // (the first page keeps its web sheet)
 }
 
 export function EmployeeCell({ctx,e}:{ctx:ReportContext;e:Employee}){const x=extraOf(ctx,e);

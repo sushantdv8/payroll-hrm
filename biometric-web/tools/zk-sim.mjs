@@ -119,6 +119,11 @@ export function startSimulator(options = {}) {
       respond(session.authed ? CMD.ACK_OK : CMD.ACK_UNAUTH);
     } else if (!session.authed) {
       respond(CMD.ACK_UNAUTH);
+    } else if (cmd === CMD.DELETE_USER) {
+      const uid = payload.readUInt16LE(0), at = data.users.findIndex((u) => u.uid === uid);
+      if (at < 0) respond(CMD.ACK_ERROR); else { data.users.splice(at, 1); data.logs = data.logs.filter((l) => l.user.uid !== uid); respond(CMD.ACK_OK); }
+    } else if (cmd === CMD.REFRESHDATA) {
+      respond(CMD.ACK_OK);
     } else if (cmd === CMD.GET_FREE_SIZES) {
       const b = Buffer.alloc(92);
       const set = (i, v) => b.writeInt32LE(v, i * 4);

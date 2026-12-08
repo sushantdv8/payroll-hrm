@@ -83,6 +83,25 @@ const cookieOf=r=>{const c=r.cookies.find(x=>x.startsWith('pw_sid='));return c?c
 async function signIn(id,password,ip,base=BASE){return call('/__login',{method:'POST',json:{id,password},headers:ip?{'X-Real-IP':ip}:{},base});}
 async function openAs(id,password,company='c1',location='',ip){const r=await signIn(id,password,ip);assert.equal(r.status,200,r.text);const cookie=cookieOf(r);const o=await call('/__open',{method:'POST',json:{company,location},cookie});assert.equal(o.status,200,o.text);return cookie;}
 
+test('password confirmation of big changes: checked by the layer, never forwarded, one header the browser cannot fake',async()=>{
+ const adm=await openAs('admin01',ADMIN_PW),bob=await openAs('bob','bob-pass-1');
+ const echo=(cookie,headers)=>call('/api/echo',{method:'POST',json:{a:1},cookie,headers});
+ // no header: forwarded as it is, and a fake "confirmed" header of the browser is dropped
+ let r=await echo(adm,{'X-Payroll-Confirmed':'1'});assert.equal(r.status,200);assert.equal(r.json.headers['x-payroll-confirmed'],undefined);
+ // admin01: wrong password refused, right password forwarded with the confirmed header and without the password
+ r=await echo(adm,{'X-Confirm-Password':'nope'});assert.equal(r.status,403);assert.equal(r.json.code,'password-wrong');
+ r=await echo(adm,{'X-Confirm-Password':ADMIN_PW});assert.equal(r.status,200);assert.equal(r.json.headers['x-payroll-confirmed'],'1');assert.equal(r.json.headers['x-confirm-password'],undefined);
+ // another login: checked by the application's own login check
+ r=await echo(bob,{'X-Confirm-Password':'bob-pass-9'});assert.equal(r.status,403);
+ r=await echo(bob,{'X-Confirm-Password':'bob-pass-1'});assert.equal(r.status,200);assert.equal(r.json.headers['x-payroll-confirmed'],'1');
+ // the other login's password does not confirm admin01
+ r=await echo(adm,{'X-Confirm-Password':'bob-pass-1'});assert.equal(r.status,403);
+ // five wrong passwords lock the confirmation of that login for a while (the right one too)
+ for(let i=0;i<5;i++)await echo(bob,{'X-Confirm-Password':'wrong-'+i});
+ r=await echo(bob,{'X-Confirm-Password':'bob-pass-1'});assert.equal(r.status,429);
+ // an empty or huge value is a bad request
+ assert.equal((await echo(adm,{'X-Confirm-Password':'x'.repeat(300)})).status,400);
+});
 test('ping needs no session; a wrong host, a // path and unknown methods are refused',async()=>{
  assert.equal((await call('/__ping')).text,'ok');
  const raw=(path,headers,method='GET')=>new Promise(resolve=>{const q=http.request({host:'127.0.0.1',port,path,method,headers},r=>{r.resume();r.on('end',()=>resolve(r.statusCode));});q.end();});
@@ -137,7 +156,7 @@ test('the application gets the identity headers and never one a browser sent',as
  assert.equal(r.status,200);const h=r.json.headers;
  assert.equal(h['oai-authenticated-user-id'],'local_seedy');assert.equal(h['oai-authenticated-user-username'],'admin01');assert.equal(h['oai-authenticated-user-mode'],'editable');
  assert.equal(h['oai-authenticated-user-path'],'/api/echo');assert.equal(h['oai-authenticated-user-method'],'GET');assert.equal(h['oai-authenticated-user-full-name-encoding'],'percent-encoded-utf-8');
- assert.equal(h['x-payroll-internal'],undefined);assert.equal(h['x-forwarded-for'],undefined);assert.equal(h['x-real-ip'],undefined);assert.equal(h.forwarded,undefined);
+ assert.ok(h['oai-authenticated-user-ip'],'the application is told the visitor address');assert.notEqual(h['oai-authenticated-user-ip'],'1.2.3.4');assert.equal(h['x-payroll-internal'],undefined);assert.equal(h['x-forwarded-for'],undefined);assert.equal(h['x-real-ip'],undefined);assert.equal(h.forwarded,undefined);
  assert.equal(h.cookie,'a=1; b=2','our session cookie is not passed on, the others are');assert.equal(h.host,`127.0.0.1:${stubPort}`);assert.equal(h.referer,`${stubOrigin}/page`);
  assert.equal(r.json.url,'/api/echo?x=1');
  const home=await call('/',{cookie,headers:{Accept:'text/html'}});assert.equal(home.status,200);assert.equal(home.text,'<html>APP</html>','the application page itself, not the sign-in page');
@@ -191,7 +210,7 @@ test('sign-out ends the session; sign-ins, failures and sign-outs reach the acti
  const kinds=activity.map(a=>`${a.event}:${a.username}`);
  assert.ok(kinds.includes('login:bob'),kinds.join());assert.ok(kinds.includes('logout:bob'));assert.ok(kinds.includes('login-failed:bob'));assert.ok(kinds.includes('login-failed:admin01'));
  assert.ok(!kinds.some(k=>k.includes('nobody2')),'unknown IDs are not written to the database');
- const logout=activity.find(a=>a.event==='logout');assert.equal(logout.dataset,'c1');assert.equal(logout.internal,true);
+ const logout=activity.find(a=>a.event==='logout');assert.ok(logout.ip,'a sign-out carries the address');assert.equal(logout.dataset,'c1');assert.equal(logout.internal,true);
 });
 
 test('sessions end: idle time, one new session per sign-in, at most 10 per login',async()=>{

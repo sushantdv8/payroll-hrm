@@ -22,7 +22,7 @@ export function AccountChip({identity}:{identity?:HrIdentity}){
   catch(err){setError((err as Error).message);}finally{setBusy(false);}
  }
  return <>
-  <button type="button" className="account-chip" title="My account" onClick={()=>{setError('');setOpen(true);}}><i>{name.slice(0,1).toUpperCase()}</i><span>{name}<small>{roleLabel[role]}</small></span></button>
+  <button type="button" className="account-chip" title={`${name} · ${roleLabel[role]}`} onClick={()=>{setError('');setOpen(true);}}>My Account</button>
   <Dialog open={open} onOpenChange={setOpen}><DialogContent><DialogHeader><DialogTitle>My account</DialogTitle><DialogDescription>Signed in as <b>{identity.username}</b> · {roleLabel[role]}{identity.readonly?' · original workspace (read only)':''}</DialogDescription></DialogHeader>
    {builtIn?<p className="hr-note">The Super Admin password is kept by the sign-in program of this computer; it is not changed here.</p>
     :<form className="hr-page" style={{border:0,padding:0}} onSubmit={save}><h2 style={{margin:'0 0 4px',fontSize:16}}>Change password</h2>

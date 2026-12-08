@@ -1,10 +1,12 @@
 'use client';
-import {useEffect,useMemo,useRef,useState,type Dispatch,type KeyboardEvent as ReactKeyboardEvent,type PointerEvent as ReactPointerEvent,type SetStateAction} from 'react';
+import {useEffect,useMemo,useRef,useState,type Dispatch,type KeyboardEvent as ReactKeyboardEvent,type PointerEvent as ReactPointerEvent,type ReactNode,type RefObject,type SetStateAction} from 'react';
 import {createPortal} from 'react-dom';
 import {ChevronDown,ChevronFirst,ChevronLast,ChevronLeft,ChevronRight,ChevronsDownUp,ChevronsLeft,ChevronsRight,ChevronsUpDown,FileSpreadsheet,FileText,GalleryVertical,ListTree,Maximize2,Minimize2,Printer,RefreshCw,Search,Sparkles,X,ZoomIn,ZoomOut} from 'lucide-react';
 import {toast} from 'sonner';
 import type {ReportPage} from './report-form';
 import {SmartView,loadSmartPrefs,saveSmartPrefs} from './smart-table';
+// The smart view of table reports is switched off for now (set to true to bring back the toggle and the view).
+const SMART_VIEW=false;
 
 // The viewer of the report screens: toolbar, group tree on the left, the page on the right.
 // A screen that prints several documents for each employee (Personal File forms) gives its pages `owners`: the tree then lists every employee (code · name) with the selected documents under it,
@@ -13,7 +15,7 @@ type Leaf={page:number;k:number;label:string};
 type Group={id:string;label:string;first:number;items:Leaf[]};
 type Row={kind:'group';group:Group;open:boolean}|{kind:'leaf';leaf:Leaf;group:string};
 type Zoom='width'|'page'|number;
-type Prefs={zoom:Zoom;view:'page'|'file';wg:number;wf:number};
+type Prefs={zoom:Zoom;view:'page'|'file';flow:boolean;wg:number;wf:number};
 const ROW=24,MM=96/25.4,STEPS=[0.5,0.65,0.8,1,1.25,1.5,2];
 const isOwn=(p?:ReportPage)=>p?.owners?.length===1;
 
@@ -39,7 +41,7 @@ function buildTree(pages:ReportPage[]):{groups:Group[]|null;leaves:Leaf[]}{
 // What the viewer remembers between reports (zoom, one page / all documents, widths of the tree); the browser may refuse storage, so everything is optional.
 const loadPrefs=():Prefs=>{let s:Partial<Prefs>={};try{s=JSON.parse(localStorage.getItem('rpt-viewer')||'{}')||{};}catch{}
  const w=(v:unknown,d:number)=>typeof v==='number'&&v>=100&&v<=560?v:d;
- return {zoom:s.zoom==='width'||s.zoom==='page'||(typeof s.zoom==='number'&&STEPS.includes(s.zoom))?s.zoom:'width',view:s.view==='file'?'file':'page',wg:w(s.wg,300),wf:w(s.wf,120)};};
+ return {zoom:s.zoom==='width'||s.zoom==='page'||(typeof s.zoom==='number'&&STEPS.includes(s.zoom))?s.zoom:'width',view:s.view==='file'?'file':'page',flow:s.flow!==false,wg:w(s.wg,300),wf:w(s.wf,120)};};
 const savePrefs=(p:Prefs)=>{try{localStorage.setItem('rpt-viewer',JSON.stringify(p));}catch{}};
 
 // The left list. Only the rows in view are built (a company has thousands of employees); employees open and close, the search narrows the list.
@@ -74,14 +76,22 @@ function TreePanel({groups,leaves,open,setOpen,page,groupId,width,onPick}:{group
    {!rows.length&&<p className="rpt-side-none">Nothing matches.</p>}</div></div>;
 }
 
+// A page far from the screen is only a placeholder of about its height (a report can have hundreds of pages); it is built when it comes near.
+function LazySheet({idx,est,root,children}:{idx:number;est:number;root:RefObject<HTMLDivElement|null>;children:ReactNode}){
+ const ref=useRef<HTMLDivElement>(null);const [on,setOn]=useState(idx<2);const last=useRef(est);
+ useEffect(()=>{const el=ref.current;if(!el)return;const io=new IntersectionObserver(es=>{for(const e of es)setOn(e.isIntersecting);},{root:root.current,rootMargin:'1800px 0px'});io.observe(el);return()=>io.disconnect();},[root]);
+ useEffect(()=>{if(on&&ref.current&&ref.current.offsetHeight>0)last.current=ref.current.offsetHeight;});
+ return <div ref={ref} className="rpt-sheet" data-page={idx} style={on?undefined:{height:last.current}}>{on?children:null}</div>;
+}
+
 export function Viewer({pages,onRefresh,onExcel,title,active=true}:{pages:ReportPage[];onRefresh:()=>void;onExcel?:()=>void;title:string;active?:boolean}){
  const prefs=useMemo(loadPrefs,[]);
  const [page,setPage]=useState(0);const [sel,setSel]=useState('');const [open,setOpen]=useState<Set<string>>(()=>new Set());
  const [tree,setTree]=useState(()=>typeof window==='undefined'||window.innerWidth>=760);
- const [zoomMode,setZoomMode]=useState<Zoom>(prefs.zoom);const [view,setView]=useState(prefs.view);const [widths,setWidths]=useState({g:prefs.wg,f:prefs.wf});
+ const [zoomMode,setZoomMode]=useState<Zoom>(prefs.zoom);const [view,setView]=useState(prefs.view);const [flow,setFlow]=useState(prefs.flow);const [widths,setWidths]=useState({g:prefs.wg,f:prefs.wf});
  const [find,setFind]=useState('');const [pageText,setPageText]=useState('1');const [printing,setPrinting]=useState<''|'all'|'employee'|'page'|'smart'>('');const [menu,setMenu]=useState(false);const [max,setMax]=useState(false);const [box,setBox]=useState({w:0,h:0});
  // A table report can also be shown as the smart view (search, sort, filter, group, quick filters); the choice is remembered for that kind of report.
- const table=pages[0]?.table;const [smartOn,setSmartOn]=useState(()=>{if(!table)return false;const s=loadSmartPrefs(table);return s.on===undefined?!!table.smart?.defaultView:!!s.on;});const smart=smartOn&&!!table;const [smartPages,setSmartPages]=useState<ReportPage[]>([]);
+ const table=pages[0]?.table;const [smartOn,setSmartOn]=useState(()=>{if(!table||!SMART_VIEW)return false;const s=loadSmartPrefs(table);return s.on===undefined?!!table.smart?.defaultView:!!s.on;});const smart=smartOn&&!!table;const [smartPages,setSmartPages]=useState<ReportPage[]>([]);
  const root=useRef<HTMLDivElement>(null);const canvas=useRef<HTMLDivElement>(null);const tabs=useRef<HTMLDivElement>(null);const quiet=useRef(0);const byScroll=useRef(false);
  const {groups,leaves}=useMemo(()=>buildTree(pages),[pages]);
  const groupAt=useMemo(()=>new Map((groups||[]).map((g,i)=>[g.id,i])),[groups]);
@@ -90,7 +100,10 @@ export function Viewer({pages,onRefresh,onExcel,title,active=true}:{pages:Report
  const groupId=groups?(owners.length===1?owners[0].id:owners.find(o=>o.id===sel)?.id||owners[0]?.id||''):'';
  const gi=groups?groupAt.get(groupId)??-1:-1;const group=groups&&gi>=0?groups[gi]:undefined;
  // "All documents of the employee": the pages printed for this employee alone, one below the other.
- const stack=useMemo(()=>{const own=view==='file'&&group&&isOwn(pages[current])?group.items.map(it=>it.page).filter(i=>isOwn(pages[i])):[];return own.length?own:[current];},[view,group,pages,current]);
+ // Reports of other screens are one continuous scroll on screen (the pages are only what is printed); a table report is one single sheet (its first page carries it), other reports show all pages one below the other.
+ const sameTable=pages.length>0&&!!pages[0].web&&pages.every(p=>p.key.replace(/-\d+$/,'')===pages[0].key.replace(/-\d+$/,''));
+ const flowWeb=!groups&&flow&&sameTable;const mode=groups?view:flow?'file':'page';
+ const stack=useMemo(()=>{if(!groups&&flow&&pages.length>1)return flowWeb?[0]:pages.map((_,i)=>i);const own=mode==='file'&&group&&isOwn(pages[current])?group.items.map(it=>it.page).filter(i=>isOwn(pages[i])):[];return own.length?own:[current];},[mode,group,groups,flow,flowWeb,pages,current]);
  const stackKey=stack[0]+'-'+stack.length;const ownCount=group?group.items.filter(it=>isOwn(pages[it.page])).length:0;
  const [pw,ph]=stack.reduce((a,i)=>{const land=pages[i]?.orientation==='landscape';return [Math.max(a[0],(land?297:210)*MM),Math.max(a[1],(land?210:297)*MM)];},[1,1]);
  const fitW=(box.w-32)/pw,fitP=Math.min(fitW,(box.h-(groups?60:44))/ph);
@@ -108,15 +121,15 @@ export function Viewer({pages,onRefresh,onExcel,title,active=true}:{pages:Report
  // The tab of the document on view stays inside the row of tabs.
  useEffect(()=>{const row=tabs.current,on=row?.querySelector<HTMLElement>('.is-on');if(!row||!on)return;
   if(on.offsetLeft<row.scrollLeft)row.scrollLeft=on.offsetLeft-8;else if(on.offsetLeft+on.offsetWidth>row.scrollLeft+row.clientWidth)row.scrollLeft=on.offsetLeft+on.offsetWidth-row.clientWidth+8;},[current,groupId]);
- useEffect(()=>{savePrefs({zoom:zoomMode,view,wg:widths.g,wf:widths.f});},[zoomMode,view,widths]);
+ useEffect(()=>{savePrefs({zoom:zoomMode,view,flow,wg:widths.g,wf:widths.f});},[zoomMode,view,flow,widths]);
  // The canvas size feeds Fit width / Fit page.
  useEffect(()=>{const el=canvas.current;if(!el)return;const measure=()=>setBox(b=>b.w===el.clientWidth&&b.h===el.clientHeight?b:{w:el.clientWidth,h:el.clientHeight});measure();const ro=new ResizeObserver(measure);ro.observe(el);return()=>ro.disconnect();},[pages.length>0]);
- useEffect(()=>{if(view==='page')canvas.current?.scrollTo({top:0});},[current,view]);
+ useEffect(()=>{if(mode==='page')canvas.current?.scrollTo({top:0});},[current,mode]);
  // One below the other: moving to a page (tree, buttons, Find) scrolls its sheet to the top; scrolling by hand moves the highlight instead (the spy below).
- useEffect(()=>{const el=canvas.current;if(!el||view!=='file')return;if(byScroll.current){byScroll.current=false;return;}
+ useEffect(()=>{const el=canvas.current;if(!el||mode!=='file'||flowWeb)return;if(byScroll.current){byScroll.current=false;return;}
   const sheet=el.querySelector<HTMLElement>(`[data-page="${current}"]`);if(!sheet)return;const crumb=el.querySelector<HTMLElement>('.rpt-crumb');
-  quiet.current=performance.now()+400;el.scrollTop=sheet.getBoundingClientRect().top-el.getBoundingClientRect().top+el.scrollTop-(crumb?.offsetHeight||0)-6;},[current,stackKey,view,zoom]);
- const spy=()=>{if(view!=='file'||stack.length<2||performance.now()<quiet.current)return;const el=canvas.current;if(!el)return;
+  quiet.current=performance.now()+400;el.scrollTop=sheet.getBoundingClientRect().top-el.getBoundingClientRect().top+el.scrollTop-(crumb?.offsetHeight||0)-6;},[current,stackKey,mode,flowWeb,zoom]);
+ const spy=()=>{if(mode!=='file'||stack.length<2||performance.now()<quiet.current)return;const el=canvas.current;if(!el)return;
   const line=el.getBoundingClientRect().top+Math.min(150,el.clientHeight/3);let hit=stack[0];
   for(const s of el.querySelectorAll<HTMLElement>('[data-page]')){if(s.getBoundingClientRect().top<=line)hit=Number(s.dataset.page);else break;}
   if(hit!==current){byScroll.current=true;setPage(hit);}};
@@ -151,14 +164,15 @@ export function Viewer({pages,onRefresh,onExcel,title,active=true}:{pages:Report
     {menu&&<div className="rpt-menu" role="menu">
      <button type="button" role="menuitem" onClick={()=>{setMenu(false);setPrinting('all');}}>{smart?`Print the whole report, printed layout (${pages.length} pages)`:`Print all pages (${pages.length})`}</button>
      {groups&&ownCount>0&&<button type="button" role="menuitem" onClick={()=>{setMenu(false);setPrinting('employee');}}>Print this employee's documents ({ownCount})</button>}
-     {!smart&&<button type="button" role="menuitem" onClick={()=>{setMenu(false);setPrinting('page');}}>Print this page</button>}</div>}</div>
+     {!smart&&!flowWeb&&<button type="button" role="menuitem" onClick={()=>{setMenu(false);setPrinting('page');}}>Print this page</button>}</div>}</div>
    {onExcel&&!smart&&<button type="button" title="Export to Excel" onClick={onExcel}><FileSpreadsheet size={16}/></button>}
    <button type="button" title="Refresh" onClick={onRefresh}><RefreshCw size={16}/></button>
-   {table&&<button type="button" className={'rpt-smart-toggle'+(smart?' is-on':'')} title={smart?'Back to the printed pages':'Smart view: search, sort, filter and group the rows, quick filters, details'} aria-pressed={smart} onClick={()=>{const v=!smartOn;setSmartOn(v);saveSmartPrefs(table,{on:v});}}><Sparkles size={15}/><span>Smart view</span></button>}
+   {SMART_VIEW&&table&&<button type="button" className={'rpt-smart-toggle'+(smart?' is-on':'')} title={smart?'Back to the printed pages':'Smart view: search, sort, filter and group the rows, quick filters, details'} aria-pressed={smart} onClick={()=>{const v=!smartOn;setSmartOn(v);saveSmartPrefs(table,{on:v});}}><Sparkles size={15}/><span>Smart view</span></button>}
    {!smart&&<button type="button" title="Show / hide the list on the left" className={tree?'is-on':''} onClick={()=>setTree(v=>!v)}><ListTree size={16}/></button>}
+   {!smart&&!groups&&pages.length>1&&<button type="button" title={flow?'The report is one continuous sheet on screen (it is printed in pages) - click to show it page by page':'Show the report as one continuous sheet (it is still printed in pages)'} aria-pressed={flow} className={flow?'is-on':''} onClick={()=>setFlow(v=>!v)}><GalleryVertical size={16}/></button>}
    {!smart&&groups&&<button type="button" title={view==='file'?'All documents of the employee are shown one below the other - click to show one page at a time':'Show all documents of the employee one below the other'} aria-pressed={view==='file'} className={view==='file'?'is-on':''} onClick={()=>setView(v=>v==='file'?'page':'file')}><GalleryVertical size={16}/></button>}
    <button type="button" title={max?'Back to the normal size (Esc)':'Full view'} aria-pressed={max} className={max?'is-on':''} onClick={()=>setMax(v=>!v)}>{max?<Minimize2 size={16}/>:<Maximize2 size={16}/>}</button>
-   {!smart&&<>
+   {!smart&&!flowWeb&&<>
    <span className="rpt-sep"/>
    <button type="button" title="First page (Home)" disabled={current===0} onClick={()=>go(0)}><ChevronFirst size={16}/></button>
    <button type="button" title="Previous page (←)" disabled={current===0} onClick={()=>go(current-1)}><ChevronLeft size={16}/></button>
@@ -169,22 +183,25 @@ export function Viewer({pages,onRefresh,onExcel,title,active=true}:{pages:Report
     <button type="button" title="Previous employee (Ctrl+←)" disabled={gi<=0} onClick={()=>jump(-1)}><ChevronsLeft size={16}/></button><span className="rpt-page-no">Employee {gi+1} of {groups.length}</span>
     <button type="button" title="Next employee (Ctrl+→)" disabled={gi>=groups.length-1} onClick={()=>jump(1)}><ChevronsRight size={16}/></button></>}
    <span className="rpt-sep"/>
-   <input aria-label="Find paycode or name" placeholder="Find" value={find} onChange={e=>setFind(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')doFind();}}/><button type="button" title="Find" onClick={doFind}><Search size={16}/></button>
+   <input aria-label="Find paycode or name" data-enter-own="" placeholder="Find" value={find} onChange={e=>setFind(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')doFind();}}/><button type="button" title="Find" onClick={doFind}><Search size={16}/></button>
    <span className="rpt-sep"/>
    <button type="button" title="Zoom out (-)" onClick={()=>zoomBy(-1)}><ZoomOut size={16}/></button>
    <select aria-label="Zoom" value={String(zoomMode)} onChange={e=>{const v=e.target.value;setZoomMode(v==='width'||v==='page'?v:Number(v));}}><option value="width">Fit width</option><option value="page">Fit page</option>{STEPS.map(z=><option key={z} value={String(z)}>{Math.round(z*100)}%</option>)}</select>
    <button type="button" title="Zoom in (+)" onClick={()=>zoomBy(1)}><ZoomIn size={16}/></button></>}
+   {!smart&&flowWeb&&<><span className="rpt-sep"/><button type="button" title="Zoom out (-)" onClick={()=>zoomBy(-1)}><ZoomOut size={16}/></button>
+   <select aria-label="Zoom" value={String(zoomMode)} onChange={e=>{const v=e.target.value;setZoomMode(v==='width'||v==='page'?v:Number(v));}}><option value="width">Fit width</option>{STEPS.map(z=><option key={z} value={String(z)}>{Math.round(z*100)}%</option>)}</select>
+   <button type="button" title="Zoom in (+)" onClick={()=>zoomBy(1)}><ZoomIn size={16}/></button></>}
   </div>
   {smart&&table?<div className="rpt-body"><SmartView table={table} active={active} onPrint={(rows,note)=>{setSmartPages(table.pagesFor(rows,note));setPrinting('smart');}}/></div>:<div className="rpt-body">
-   {tree&&(groups?groups.length:leaves.length)>0&&<><TreePanel groups={groups} leaves={leaves} open={open} setOpen={setOpen} page={current} groupId={groupId} width={groups?widths.g:widths.f} onPick={pick}/>
+   {tree&&!flowWeb&&(groups?groups.length:leaves.length)>0&&<><TreePanel groups={groups} leaves={leaves} open={open} setOpen={setOpen} page={current} groupId={groupId} width={groups?widths.g:widths.f} onPick={pick}/>
     <div className="rpt-split no-print" role="separator" aria-orientation="vertical" title="Drag to change the width of the list" onPointerDown={dragTree}/></>}
-   <div className="rpt-canvas" ref={canvas} onScroll={spy}>
+   <div className={'rpt-canvas'+(!groups&&flow?' is-flow':'')} ref={canvas} onScroll={spy}>
     {groups?<div className="rpt-crumb no-print"><div className="rpt-crumb-top"><b>{group?.label||''}</b><span className="pos">Employee {gi+1} of {groups.length} · Page {current+1} of {pages.length}</span></div>
       {group&&<div className="rpt-doctabs" ref={tabs} role="tablist" aria-label="Documents of this employee">{group.items.map(it=><button key={it.page+'-'+it.label} type="button" role="tab" aria-selected={it.page===current} className={it.page===current?'is-on':''} onClick={()=>pick(it.page,group.id)}>{it.label}</button>)}</div>}</div>
      :<div className="rpt-tab-label">Main Report</div>}
-    {stack.map(i=><div key={pages[i].key} className="rpt-sheet" data-page={i}>
-     {stack.length>1&&<div className="rpt-sheet-cap">{captionOf(i)}</div>}
-     <div style={{zoom}}><div className={'rpt-paper '+pages[i].orientation}>{pages[i].node}</div></div></div>)}
+    {stack.map(i=>{const sheet=<>{groups&&stack.length>1&&<div className="rpt-sheet-cap">{captionOf(i)}</div>}
+      <div style={{zoom}}><div className={'rpt-paper '+pages[i].orientation}>{flowWeb&&i===0?pages[0].web:pages[i].node}</div></div></>;
+      return stack.length>12?<LazySheet key={pages[i].key} idx={i} est={(pages[i].orientation==='landscape'?210:297)*MM*zoom} root={canvas}>{sheet}</LazySheet>:<div key={pages[i].key} className="rpt-sheet" data-page={i}>{sheet}</div>;})}
    </div></div>}
   {printing&&createPortal(<div className="rpt-print-root" aria-label={title}>{printPages.map(p=><div key={p.key} className={'rpt-paper '+p.orientation}>{p.node}</div>)}</div>,document.body)}
  </div>;

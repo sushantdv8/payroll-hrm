@@ -16,6 +16,8 @@
 // * Sign-ins, failed sign-ins and sign-outs go to the activity log (POST /api/activity with PAYROLL_INTERNAL_KEY).
 // * Nothing the application answers may stop this process: every route answers 5xx instead of throwing, and stray errors are logged, not fatal.
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import http from 'node:http';
 import net from 'node:net';
 import {pathToFileURL} from 'node:url';
@@ -55,16 +57,20 @@ export function readConfig(env=process.env){
  if(upstream.protocol!=='http:')throw new Error('UPSTREAM must be an http:// address (the application, on this server) or unix:<socket path>.');
  const adminHash=env.ADMIN_PASSWORD_HASH||'';
  if(!/^scrypt\$/.test(adminHash))throw new Error('ADMIN_PASSWORD_HASH is missing. Create it with:  node make-admin-hash.mjs --write-to /etc/payroll/layer.env');
- // BIOMETRIC_LINK_KEY (optional): switches the office link on (link.mjs); the Server Link on the office computer needs the same key
+ const rachiHash=String(env.RACHI_PASSWORD_HASH||'').trim();   // the compliance workspace password hash is a server setting only (never in the source); empty = compliance sign-in is off
+ if(rachiHash&&!/^scrypt\$/.test(rachiHash))throw new Error('RACHI_PASSWORD_HASH must be a scrypt hash.');
+ // BIOMETRIC_LINK_KEY (optional): switches the punch intake on (link.mjs); Punch Sync on the office computer needs the same key
  // A key of the wrong shape switches the link off and says so in the log; it does not stop the sign-in layer (payroll must stay reachable because of a typo in an optional setting).
  let linkKey=env.BIOMETRIC_LINK_KEY||'',linkProblem='';
  if(linkKey&&!/^[A-Za-z0-9_-]{32,128}$/.test(linkKey)){linkProblem='BIOMETRIC_LINK_KEY must be 32 to 128 characters (letters, digits, - and _). Make one with: node make-link-key.mjs --write-to <settings file>';linkKey='';}
  const num=(name,def,min,max)=>{const v=env[name]===undefined||env[name]===''?def:Number(env[name]);if(!Number.isFinite(v)||v<min||v>max)throw new Error(`${name} must be a number from ${min} to ${max}.`);return v;};
  return {
-  host:env.HOST||'127.0.0.1',port:num('PORT',8080,1,65535),upstream,upstreamSocket:unixSocket?unixSocket[1]:'',publicOrigin,adminHash,internalKey:env.PAYROLL_INTERNAL_KEY||'',linkKey,linkProblem,
+  host:env.HOST||'127.0.0.1',port:num('PORT',8080,1,65535),upstream,upstreamSocket:unixSocket?unixSocket[1]:'',publicOrigin,adminHash,rachiHash,internalKey:env.PAYROLL_INTERNAL_KEY||'',linkKey,linkProblem,
   cookieSecure:env.COOKIE_SECURE!==undefined&&env.COOKIE_SECURE!==''?env.COOKIE_SECURE!=='0':publicOrigin.startsWith('https:'),
   idleMs:num('IDLE_MINUTES',120,1,1440)*60000,absoluteMs:num('ABSOLUTE_HOURS',12,1,72)*3600000,chooseMs:15*60000,
   trustProxy:env.TRUST_PROXY!=='0',maxSessions:num('MAX_SESSIONS',500,10,5000),
+  // sessions are kept in this file, so a restart or a recycled process (the hosting stops idle processes) does not sign everybody out
+  sessionFile:env.SESSION_FILE!==undefined?env.SESSION_FILE:env.PAYROLL_DATA_DIR?path.join(env.PAYROLL_DATA_DIR,'sessions.json'):'',
  };
 }
 
@@ -119,19 +125,24 @@ function semaphore(max,maxQueue,waitMs){
 }
 
 // ---- the sign-in page (one file, no external resource) ----
-const page=nonce=>`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Payroll Workspace</title>
-<style nonce="${nonce}">*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#eef2f6;font-family:Segoe UI,Tahoma,sans-serif;color:#10202f}
-.card{width:min(380px,92vw);background:#fff;border:1px solid #cfd8e1;border-radius:10px;box-shadow:0 10px 30px rgba(16,32,47,.12);padding:26px 26px 22px}
-h1{margin:0 0 4px;font-size:1.25rem}p.sub{margin:0 0 18px;color:#5a6b7b;font-size:.88rem}label{display:block;font-size:.82rem;font-weight:700;margin:12px 0 5px}
-input,select{width:100%;padding:9px 10px;border:1px solid #9aa9b8;border-radius:6px;font-size:1rem;font-family:inherit;background:#fff}input:focus,select:focus{outline:2px solid #0a64d6;border-color:#0a64d6}
-button{margin-top:16px;width:100%;padding:10px;border:0;border-radius:6px;background:#0a64d6;color:#fff;font-size:1rem;font-weight:700;cursor:pointer}button:disabled{opacity:.6;cursor:default}
-[hidden]{display:none!important}a.out{display:block;margin-top:12px;text-align:center;color:#5a6b7b;font-size:.86rem}#msg{min-height:1.2em;margin:10px 0 0;color:#a40000;font-size:.86rem;font-weight:600}.hint{margin:12px 0 0;color:#5a6b7b;font-size:.78rem}</style></head><body>
-<main class="card"><h1>Payroll Workspace</h1><p class="sub" id="sub">Sign in to continue</p>
-<form id="f1"><label for="id">Login ID</label><input id="id" name="username" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="40" required autofocus>
+// PAYROLL_BRAND (settings file): the name on the sign-in page, e.g. "Rachi Payroll Workspace".
+const BRAND=String(process.env.PAYROLL_BRAND||'Payroll Workspace').replace(/[<>&"`]/g,'').slice(0,60);
+const page=nonce=>`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>${BRAND}</title>
+<script nonce="${nonce}">try{if(localStorage.getItem('pw-theme')==='dark')document.documentElement.dataset.theme='dark'}catch(e){}</script>
+<style nonce="${nonce}">:root{--bg:#F1F5F9;--sf:#FFFFFF;--bd:#E2E8F0;--bd2:#CBD5E1;--tx:#1E293B;--mu:#64748B;--pr:#2563EB;--pd:#1D4ED8;--er:#DC2626;color-scheme:light}
+html[data-theme=dark]{--bg:#0B1220;--sf:#111827;--bd:#1E293B;--bd2:#334155;--tx:#E2E8F0;--mu:#94A3B8;--er:#F87171;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;font-size:13px;color:var(--tx)}
+.card{width:min(380px,92vw);background:var(--sf);border:1px solid var(--bd);border-radius:8px;box-shadow:none;padding:24px}
+h1{margin:0 0 4px;font-size:18px;font-weight:600}p.sub{margin:0 0 16px;color:var(--mu);font-size:12px}label{display:block;font-size:11px;font-weight:600;margin:12px 0 5px}
+input,select{width:100%;padding:6px 10px;border:1px solid var(--bd2);border-radius:4px;font-size:13px;font-family:inherit;background:var(--sf);color:var(--tx)}input:focus,select:focus{outline:none;border-color:var(--pr);box-shadow:0 0 0 2px rgba(37,99,235,.25)}
+button{margin-top:16px;width:100%;padding:8px;border:0;border-radius:4px;background:var(--pr);color:#fff;font-size:12px;font-weight:600;cursor:pointer}button:hover:not(:disabled){background:var(--pd)}button:disabled{opacity:.6;cursor:default}
+[hidden]{display:none!important}a.out{display:block;margin-top:12px;text-align:center;color:var(--mu);font-size:12px}#msg{min-height:1.2em;margin:10px 0 0;color:var(--er);font-size:12px;font-weight:600}.hint{margin:12px 0 0;color:var(--mu);font-size:11px}</style></head><body>
+<main class="card"><h1>${BRAND}</h1><p class="sub" id="sub">Sign in to continue</p>
+<form id="f1"><label for="id">Login ID</label><input id="id" name="username" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="40" autofocus>
 <label for="pw">Password</label><input id="pw" name="password" type="password" autocomplete="current-password" maxlength="200" required><button id="go" type="submit">Sign in</button></form>
 <form id="f2" hidden><label for="se">Session</label><select id="se"></select><label for="co">Company</label><select id="co"></select><label for="lo">Location</label><select id="lo"><option value="">All locations</option></select>
 <button id="open" type="submit">Open</button><a class="out" href="/signout-with-chatgpt">Sign out</a></form>
-<p id="msg" role="alert"></p><p class="hint">Each browser keeps one sign-in. To work in another company at the same time, use another browser or a private window.</p></main>
+<p id="msg" role="alert"></p></main>
 <script nonce="${nonce}">
 (()=>{const $=id=>document.getElementById(id);let all=[];
 const call=async(path,body)=>{try{const r=await fetch(path,{method:body===undefined?'GET':'POST',credentials:'same-origin',headers:body===undefined?{}:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});let j={};try{j=await r.json();}catch{}return {ok:r.ok,status:r.status,j};}catch{return {ok:false,status:0,j:{error:'The program is not reachable.'}};}};
@@ -145,10 +156,10 @@ async function showChoose(){const r=await call('/__companies');if(r.status===401
  const years=[...new Set(all.map(c=>c.year??'other'))].sort((a,b)=>a==='other'?1:b==='other'?-1:b-a);fill($('se'),years.map(y=>[String(y),y==='other'?'Other records':y+'-'+String(y+1).slice(2)]));
  const l=last(),mine=all.find(c=>c.key===l.company);if(mine)$('se').value=String(mine.year??'other');fillCompanies(l.company);await fillLocations(l.company===$('co').value?l.location:'');
  if(!all.length)say('No company has been given to this login.');$('co').focus();}
-function showLogin(){$('f2').hidden=true;$('f1').hidden=false;$('sub').textContent='Sign in to continue';$('id').focus();}
+ function showLogin(){$('f2').hidden=true;$('f1').hidden=false;$('sub').textContent='Sign in to continue';$('id').focus();}
 $('se').addEventListener('change',()=>{fillCompanies();void fillLocations();});$('co').addEventListener('change',()=>void fillLocations());
-$('f1').addEventListener('submit',async e=>{e.preventDefault();say('');$('go').disabled=true;const r=await call('/__login',{id:$('id').value.trim(),password:$('pw').value});$('pw').value='';$('go').disabled=false;
- if(r.ok){await showChoose();return;}say(r.j.error||'Could not sign in.');$('pw').focus();});
+ $('f1').addEventListener('submit',async e=>{e.preventDefault();say('');$('go').disabled=true;const r=await call('/__login',{id:$('id').value.trim(),password:$('pw').value});$('pw').value='';$('go').disabled=false;
+  if(r.ok){if(r.j.variant==='rachi'){if(r.j.opened){location.replace('/');return;}const remembered=last();if(remembered.company){const opened=await call('/__open',{company:remembered.company,location:''});if(opened.ok){location.replace('/');return;}}await showChoose();return;}await showChoose();return;}say(r.j.error||'Could not sign in.');$('pw').focus();});
 $('f2').addEventListener('submit',async e=>{e.preventDefault();say('');if(!$('co').value){say('Choose the company.');return;}$('open').disabled=true;const r=await call('/__open',{company:$('co').value,location:$('lo').value});
  if(r.ok){try{localStorage.setItem('pw-last',JSON.stringify({company:$('co').value,location:$('lo').value}));}catch{}location.replace('/');return;}$('open').disabled=false;say(r.j.error||'Could not open the company.');if(r.status===401)showLogin();});
 call('/__session').then(r=>{if(r.ok&&r.j.state==='choose')void showChoose();else if(r.ok&&r.j.state==='open')location.replace('/');});
@@ -158,12 +169,17 @@ call('/__session').then(r=>{if(r.ok&&r.j.state==='choose')void showChoose();else
 export function createLayer(cfg,log=m=>console.log(m)){
  const upstreamOrigin=cfg.upstream.origin,cookieName=(cfg.cookieSecure?'__Host-':'')+'pw_sid',https=cfg.publicOrigin.startsWith('https:');
  const sessions=new Map(),limiter=makeLimiter(),agent=new http.Agent({keepAlive:true,maxSockets:128,keepAliveMsecs:30000});
+ // Persistence of the sessions (mode 600, written atomically): loaded at start (expired ones dropped), saved every 10 s when something changed and on close.
+ let savedKey='';
+ const stillValid=(s,t)=>s&&t-s.created<=cfg.absoluteMs&&t-s.last<=cfg.idleMs&&!(s.state==='choose'&&t-s.created>cfg.chooseMs);
+ if(cfg.sessionFile){try{const t=Date.now();for(const s of JSON.parse(fs.readFileSync(cfg.sessionFile,'utf8')))if(s&&typeof s.token==='string'&&stillValid(s,t))sessions.set(s.token,s);if(sessions.size)log(`sessions: ${sessions.size} restored from ${cfg.sessionFile}`);}catch(e){if(e.code!=='ENOENT')log('sessions: could not read '+cfg.sessionFile+' ('+e.message+')');}}
+ const saveSessions=()=>{if(!cfg.sessionFile)return;try{const list=[...sessions.values()];const key=JSON.stringify(list.map(s=>[s.token,s.state,s.company,s.location,Math.floor(s.last/60000)]));if(key===savedKey)return;const text=JSON.stringify(list);const tmp=cfg.sessionFile+'.tmp';fs.writeFileSync(tmp,text,{mode:0o600});fs.renameSync(tmp,cfg.sessionFile);savedKey=key;}catch(e){log('sessions: could not save ('+e.message+')');}};
  const publicHost=new URL(cfg.publicOrigin).host;
- // the office link (link.mjs): its own limiter, so wrong keys never lock a sign-in
- const link=cfg.linkKey?createLink({key:cfg.linkKey,log:m=>log(m),limiter:makeLimiter({maxEntries:2000}),ipBucket}):null;
- if(cfg.linkProblem)log('office link is NOT switched on: '+cfg.linkProblem);
- // the expensive part of a sign-in: admin01 (scrypt, CPU and 32 MiB each) and the other logins (a call to the application) wait in separate lines, so a flood of guesses at one cannot block the other
- const lines={admin:semaphore(3,16,8000),named:semaphore(8,64,8000)},busyByIp=new Map();
+ // the punch intake (link.mjs): its own limiter, so wrong keys never lock a sign-in
+ const link=cfg.linkKey?createLink({key:cfg.linkKey,log:m=>log(m),limiter:makeLimiter({maxEntries:2000}),ipBucket,forward:body=>internal('POST','/api/machine-punches',{key:true,body,timeout:120000}),call:(method,path,body)=>internal(method,path,{key:true,body,timeout:60000})}):null;
+ if(cfg.linkProblem)log('punch intake is NOT switched on: '+cfg.linkProblem);
+ // Expensive checks are queued independently: the compliance password and admin01 use scrypt, while named logins are checked by the application.
+ const lines={admin:semaphore(3,16,8000),named:semaphore(8,64,8000),rachi:semaphore(2,16,8000)},busyByIp=new Map();
  const budgets={ok:{start:0,n:0,max:300},fail:{start:0,n:0,max:30}},failReported=new Map();
  let errorLog={start:0,n:0};
 
@@ -205,8 +221,8 @@ export function createLayer(cfg,log=m=>console.log(m)){
   s.last=t;return s;
  };
  const endSession=(s,why)=>{sessions.delete(s.token);log(`session ended (${why}) user=${s.username}`);};
- const idHeaders=(username,path,method)=>({'oai-authenticated-user-id':USER.id,'oai-authenticated-user-email':USER.email,'oai-authenticated-user-full-name':encodeURIComponent(USER.name),'oai-authenticated-user-full-name-encoding':'percent-encoded-utf-8',
-  'oai-authenticated-user-mode':'editable','oai-authenticated-user-username':username,'oai-authenticated-user-path':path,'oai-authenticated-user-method':method});
+ const idHeaders=(username,path,method,ip='',variant='normal')=>({'oai-authenticated-user-id':USER.id,'oai-authenticated-user-email':USER.email,'oai-authenticated-user-full-name':encodeURIComponent(USER.name),'oai-authenticated-user-full-name-encoding':'percent-encoded-utf-8',
+  'oai-authenticated-user-mode':variant==='rachi'?'original':'editable','oai-authenticated-user-username':username,'oai-authenticated-user-path':path,'oai-authenticated-user-method':method,...(ip?{'oai-authenticated-user-ip':ip}:{}),...(variant==='rachi'?{'x-payroll-variant':'rachi'}:{})});
 
  // ---- the application, asked as the sign-in program (the Super Admin); whatever it answers is checked before it is used ----
  // (plain http.request on the same connection pool as the proxy, so it also works over a unix socket)
@@ -251,9 +267,9 @@ export function createLayer(cfg,log=m=>console.log(m)){
  // The activity log hears of sign-ins, failed sign-ins and sign-outs. A problem with the log never stops a sign-in. Failed attempts have a budget of their own
  // (300 real events a minute are kept whatever the noise of wrong guesses is), and one failed login is reported once a minute per address.
  const spend=kind=>{const b=budgets[kind],t=Date.now();if(t-b.start>60000){b.start=t;b.n=0;}return ++b.n<=b.max;};
- async function report(event,username,company='',summary=''){
+ async function report(event,username,company='',summary='',ip=''){
   if(!cfg.internalKey||!spend(event==='login-failed'?'fail':'ok'))return;
-  try{await internal('POST','/api/activity',{key:true,timeout:8000,body:{internal:true,event,username:String(username||'').slice(0,60),dataset:KEY_RE.test(company)?company:'',summary:String(summary).slice(0,200)}});}catch{/* ignored */}
+  try{await internal('POST','/api/activity',{key:true,timeout:8000,body:{internal:true,event,username:String(username||'').slice(0,60),dataset:KEY_RE.test(company)?company:'',summary:String(summary).slice(0,200),ip:String(ip||'').slice(0,45)}});}catch{/* ignored */}
  }
 
  // ---- layer routes ----
@@ -264,17 +280,25 @@ export function createLayer(cfg,log=m=>console.log(m)){
   let body;try{body=await readJson(req,4096);}catch(e){return bodyError(req,res,e);}
   const id=typeof body.id==='string'?body.id.trim():'',password=typeof body.password==='string'?body.password:'';
   const pair=bucket+'|'+id.toLowerCase().slice(0,40);
-  const wait=limiter.check(bucket,pair);
-  if(wait)return json(res,429,{error:`Too many attempts. Try again in ${wait} second${wait===1?'':'s'}.`},{'Retry-After':String(wait)});
-  if(!ID_RE.test(id)||!password||password.length>200){limiter.fail(bucket,pair);return json(res,401,{error:'Wrong ID or password.'});}
+  if(!password||password.length>200){const wait=limiter.check(bucket,pair);if(wait)return json(res,429,{error:`Too many attempts. Try again in ${wait} second${wait===1?'':'s'}.`},{'Retry-After':String(wait)});limiter.fail(bucket,pair);return json(res,401,{error:'Wrong ID or password.'});}
   // two attempts at a time per address; the rest wait in line (a flood from many addresses delays sign-ins, it does not make them fail at once)
   const busy=busyByIp.get(bucket)||0;
   if(busy>=2)return json(res,429,{error:'Too many attempts at the same time. Try again in a moment.'},{'Retry-After':'2'});
   busyByIp.set(bucket,busy+1);
-  const admin=id.toLowerCase()===SUPER,release=await lines[admin?'admin':'named'].acquire();
-  const done=()=>{if(release)release();const n=(busyByIp.get(bucket)||1)-1;if(n<=0)busyByIp.delete(bucket);else busyByIp.set(bucket,n);};
-  if(!release){done();return json(res,503,{error:'Busy. Try again in a moment.'},{'Retry-After':'5'});}
+  const done=()=>{const n=(busyByIp.get(bucket)||1)-1;if(n<=0)busyByIp.delete(bucket);else busyByIp.set(bucket,n);};
   try{
+   const rachiRelease=await lines.rachi.acquire();
+   if(!rachiRelease)return json(res,503,{error:'Busy. Try again in a moment.'},{'Retry-After':'5'});
+   let isRachi=false;
+   try{isRachi=cfg.rachiHash?await verifyPassword(password,cfg.rachiHash):false;}catch(e){log('Rachi sign-in: password hash could not be checked: '+e.message);return json(res,503,{error:RETRY_PAGE});}
+   finally{rachiRelease();}
+   if(isRachi){limiter.ok(pair);return createRachiSession(req,res,ip);}
+   const normalWait=limiter.check(bucket,pair);
+   if(normalWait)return json(res,429,{error:`Too many attempts. Try again in ${normalWait} second${normalWait===1?'':'s'}.`},{'Retry-After':String(normalWait)});
+   if(!ID_RE.test(id)){limiter.fail(bucket,pair);return json(res,401,{error:'Wrong ID or password.'});}
+   const admin=id.toLowerCase()===SUPER,release=await lines[admin?'admin':'named'].acquire();
+   if(!release)return json(res,503,{error:'Busy. Try again in a moment.'},{'Retry-After':'5'});
+   try{
    let who=null;
    if(admin){if(id===SUPER&&await verifyPassword(password,cfg.adminHash))who={username:SUPER,name:'Super Admin',role:'superadmin',permissions:null};}
    else{try{who=await appLogin(id,password);}catch(e){log('sign-in: the application did not answer: '+e.message);return json(res,503,{error:RETRY_PAGE});}}
@@ -283,7 +307,7 @@ export function createLayer(cfg,log=m=>console.log(m)){
     const known=admin||await loginExists(id);
     log(`sign-in failed ${known?'login='+id:'(unknown ID)'} ip=${ip}`);
     const last=failReported.get(pair)||0;
-    if(known&&Date.now()-last>60000){failReported.set(pair,Date.now());if(failReported.size>5000)failReported.clear();void report('login-failed',admin?SUPER:id,'','Sign-in failed (wrong password)');}
+    if(known&&Date.now()-last>60000){failReported.set(pair,Date.now());if(failReported.size>5000)failReported.clear();void report('login-failed',admin?SUPER:id,'','Sign-in failed (wrong password)',ip);}
     return json(res,401,{error:'Wrong ID or password.'});
    }
    limiter.ok(pair);
@@ -293,10 +317,22 @@ export function createLayer(cfg,log=m=>console.log(m)){
    for(const s of mine.slice(0,Math.max(0,mine.length-9)))sessions.delete(s.token);
    if(sessions.size>=cfg.maxSessions){const oldest=[...sessions.values()].sort((a,b)=>a.last-b.last)[0];if(oldest)sessions.delete(oldest.token);}
    const token=crypto.randomBytes(32).toString('base64url'),t=Date.now();
-   sessions.set(token,{token,username:who.username,name:who.name,role:who.role,permissions:who.permissions,company:'',location:'',state:'choose',created:t,last:t,ip});
-   log(`signed in login=${who.username} ip=${ip}`);void report('login',who.username,'','Signed in');
+   sessions.set(token,{token,username:who.username,name:who.name,role:who.role,permissions:who.permissions,company:'',location:'',state:'choose',variant:'normal',created:t,last:t,ip});
+   log(`signed in login=${who.username} ip=${ip}`);void report('login',who.username,'','Signed in',ip);
    return json(res,200,{ok:true,username:who.username,name:who.name,role:who.role},{'Set-Cookie':setCookie(token)});
+   }finally{release();}
   }finally{done();}
+ }
+ async function createRachiSession(req,res,ip){
+  const old=getSession(req);if(old)endSession(old,'replaced');
+  const mine=[...sessions.values()].filter(s=>s.username===SUPER).sort((a,b)=>a.created-b.created);
+  for(const s of mine.slice(0,Math.max(0,mine.length-9)))sessions.delete(s.token);
+  if(sessions.size>=cfg.maxSessions){const oldest=[...sessions.values()].sort((a,b)=>a.last-b.last)[0];if(oldest)sessions.delete(oldest.token);}
+  const token=crypto.randomBytes(32).toString('base64url'),t=Date.now();
+  const session={token,username:SUPER,name:'Rachi Salary Workspace',role:'superadmin',permissions:null,company:'',location:'',state:'choose',variant:'rachi',created:t,last:t,ip};sessions.set(token,session);
+  let opened=false;try{const companies=await companiesOf(session);if(companies.length===1){session.company=companies[0].key;session.state='open';opened=true;log(`opened single company=${session.company} in rachi salary mode`);}}catch(e){log('Rachi sign-in: company list unavailable: '+e.message);}
+  log(`signed in rachi salary mode ip=${ip}`);
+  return json(res,200,{ok:true,username:SUPER,name:'Rachi Salary Workspace',role:'superadmin',variant:'rachi',opened},{'Set-Cookie':setCookie(token)});
  }
  async function openCompany(req,res,s){
   if(!originOk(req))return json(res,403,{error:'This request could not be verified. Reload the page.'});
@@ -312,27 +348,47 @@ export function createLayer(cfg,log=m=>console.log(m)){
  }
  function signOut(req,res){
   const s=getSession(req)||sessions.get(cookieOf(req));
-  if(s){endSession(s,'signed out');void report('logout',s.username,s.company,'Signed out');}
+  if(s){endSession(s,'signed out');if(s.variant!=='rachi')void report('logout',s.username,s.company,'Signed out',clientIp(req));}
   res.writeHead(302,{Location:'/','Set-Cookie':clearCookie(),'Cache-Control':'no-store',...secure()});res.end();
  }
 
  // ---- the application, for a signed-in session that has opened a company ----
- function proxy(req,res,s,url){
+ // Password confirmation for big changes: a request with X-Confirm-Password is let through only when the password of the signed-in login is right (admin01: the scrypt hash; the other logins: the application's own check).
+  // The application is then told with X-Payroll-Confirmed: 1 and never sees the password. Five wrong passwords lock the confirmation of that login for a minute.
+  const confirmState=new Map();
+  async function confirmPassword(s,password){
+   const st=confirmState.get(s.username)||{n:0,until:0};if(Date.now()<st.until)return 'locked';
+   let ok=false;try{ok=s.username===SUPER?await verifyPassword(password,cfg.adminHash):!!(await appLogin(s.username,password));}catch(e){logError(e);return 'error';}
+   if(ok){confirmState.delete(s.username);return 'ok';}
+   st.n++;if(st.n>=5){st.until=Date.now()+60000;st.n=0;}confirmState.set(s.username,st);if(confirmState.size>2000)confirmState.clear();return 'wrong';
+  }
+  function proxy(req,res,s,url){
+   const pw=req.headers['x-confirm-password'];
+   if(pw===undefined)return forward(req,res,s,url,false);
+   if(typeof pw!=='string'||!pw||pw.length>200){req.resume();return json(res,400,{error:'Invalid request.'});}
+   confirmPassword(s,pw).then(r=>{
+    if(r==='ok')return forward(req,res,s,url,true);
+    req.resume();const msg={locked:'Too many wrong passwords. Wait a minute and try again.',wrong:'The password is wrong.',error:'The password could not be checked. Try again.'}[r];
+    json(res,r==='locked'?429:r==='wrong'?403:500,{error:msg,...(r==='wrong'?{code:'password-wrong'}:{})});
+   }).catch(e=>{logError(e);req.resume();if(!res.headersSent)json(res,500,{error:'The password could not be checked. Try again.'});});
+  }
+  function forward(req,res,s,url,confirmed){
   const origin=req.headers.origin;
   if(origin!==undefined&&origin!==cfg.publicOrigin)return json(res,403,{error:'This request could not be verified. Refresh the page and try again.'});
   if(!['GET','HEAD'].includes(req.method)&&origin===undefined)return json(res,403,{error:'This request could not be verified. Refresh the page and try again.'});
+  if(s.variant==='rachi'&&!['GET','HEAD'].includes(req.method)&&!(req.method==='POST'&&['/api/salary-sheets','/api/salary-groups'].includes(url.pathname))){req.resume();return json(res,403,{error:'Rachi mode can save salary sheets and employee groups only.'});}
   // the path the application is told about in the identity header and the path that is forwarded are one and the same normalized string
   const outPath=url.pathname+url.search;
   const headers={};
   for(const [k,v] of Object.entries(req.headers)){
-   if(HOP.has(k)||k==='cookie'||k==='host'||k==='x-payroll-internal'||k==='x-real-ip'||k==='forwarded'||k.startsWith('x-forwarded-')||k.startsWith('oai-authenticated-user-'))continue;
+   if(HOP.has(k)||k==='cookie'||k==='host'||k==='x-payroll-internal'||k==='x-payroll-confirmed'||k==='x-payroll-variant'||k==='x-confirm-password'||k==='x-real-ip'||k==='forwarded'||k.startsWith('x-forwarded-')||k.startsWith('oai-authenticated-user-'))continue;
    headers[k]=v;
   }
   const rest=String(req.headers.cookie||'').split(/;\s*/).filter(c=>c&&!c.startsWith(cookieName+'='));if(rest.length)headers.cookie=rest.join('; ');
   headers.host=cfg.upstream.host;
   if(headers.origin)headers.origin=upstreamOrigin;   // checked above: it is the public address, which the application sees as its own
   if(headers.referer)headers.referer=String(headers.referer).replace(cfg.publicOrigin,upstreamOrigin);
-  Object.assign(headers,idHeaders(s.username,url.pathname,req.method));
+  Object.assign(headers,idHeaders(s.username,url.pathname,req.method,clientIp(req),s.variant));if(confirmed)headers['x-payroll-confirmed']='1';
   const up=http.request({agent,...dialOptions,method:req.method,path:outPath,headers,timeout:330000});
   up.on('response',r=>{
    try{
@@ -366,7 +422,7 @@ export function createLayer(cfg,log=m=>console.log(m)){
   const path=url.pathname,ip=clientIp(req);
   if(path==='/__ping'){res.writeHead(200,{'Content-Type':'text/plain','Cache-Control':'no-store'});res.end('ok');return;}
   if(path==='/__login'&&req.method==='POST'){run(res,()=>login(req,res,ip));return;}
-  if(path.startsWith('/__link/')){if(!link)return json(res,404,{error:'Not found.'});link.route(req,res,url,ip);return;}   // the Server Link of the office: its own key, no cookie
+  if(path.startsWith('/__link/')){if(!link)return json(res,404,{error:'Not found.'});link.route(req,res,url,ip);return;}   // Punch Sync of the office: its own key, no cookie
   if(path==='/signin-with-chatgpt'){res.writeHead(302,{Location:'/','Cache-Control':'no-store'});res.end();return;}
   if(path==='/signout-with-chatgpt'){signOut(req,res);return;}
   const s=getSession(req);
@@ -378,7 +434,7 @@ export function createLayer(cfg,log=m=>console.log(m)){
    if(path==='/__companies'&&req.method==='GET'){run(res,async()=>{let list;try{list=await companiesOf(s);}catch(e){logError(e);return json(res,503,{error:RETRY_PAGE});}json(res,200,{companies:list});});return;}
    if(path==='/__locations'&&req.method==='GET'){run(res,async()=>{const key=url.searchParams.get('company')||'';let places=[];try{if((await companiesOf(s)).some(c=>c.key===key))places=await locationsOf(s,key);}catch(e){logError(e);return json(res,503,{error:RETRY_PAGE});}json(res,200,{locations:places});});return;}
    if(path==='/__open'&&req.method==='POST'){run(res,()=>openCompany(req,res,s));return;}
-   if(path==='/__workspace'&&req.method==='GET'){if(s.state!=='open')return json(res,401,{error:'Please sign in again.'});json(res,200,{company:s.company,location:s.location,mode:'editable',username:s.username});return;}
+   if(path==='/__workspace'&&req.method==='GET'){if(s.state!=='open')return json(res,401,{error:'Please sign in again.'});json(res,200,{company:s.company,location:s.location,mode:s.variant==='rachi'?'original':'editable',variant:s.variant||'normal',username:s.username});return;}
    return json(res,404,{error:'Not found.'});
   }
   if(!s||s.state!=='open'){
@@ -393,7 +449,8 @@ export function createLayer(cfg,log=m=>console.log(m)){
  server.headersTimeout=30000;server.keepAliveTimeout=65000;server.requestTimeout=0;
  server.on('clientError',(e,socket)=>{if(socket.writable)socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');});
  const sweeper=setInterval(()=>{const t=Date.now();for(const [k,s] of sessions)if(t-s.created>cfg.absoluteMs||t-s.last>cfg.idleMs||(s.state==='choose'&&t-s.created>cfg.chooseMs))sessions.delete(k);for(const [k,v] of failReported)if(t-v>60000)failReported.delete(k);limiter.sweep();},60000);sweeper.unref();
- return {server,sessions,limiter,link,logError,close:()=>new Promise(resolve=>{clearInterval(sweeper);link?.close();agent.destroy();server.close(()=>resolve());server.closeAllConnections?.();})};
+ const saver=setInterval(saveSessions,10000);saver.unref();
+ return {server,sessions,limiter,link,logError,close:()=>new Promise(resolve=>{clearInterval(sweeper);clearInterval(saver);saveSessions();link?.close();agent.destroy();server.close(()=>resolve());server.closeAllConnections?.();})};
 }
 
 // ---- run ----

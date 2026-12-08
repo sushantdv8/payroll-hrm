@@ -68,6 +68,23 @@ for (const c of cases) {
   }
 }
 
+// The inactive-user cleanup: deleteUser removes exactly one user from the machine, and another uid stays.
+{
+  const sim = startSimulator({ port: 14388, users: 12, days: 3 });
+  await new Promise((r) => setTimeout(r, 50));
+  const zk = new ZKClient({ host: '127.0.0.1', port: 14388, timeout: 3000 });
+  await zk.connect();
+  const before = await zk.getUsers();
+  const gone = before[4];
+  await zk.deleteUser(gone.uid);
+  const after = await zk.getUsers();
+  await assert.rejects(zk.deleteUser(65000), /refused/);
+  await zk.disconnect(); await sim.close();
+  assert.equal(after.length, before.length - 1);
+  assert.ok(!after.some((u) => u.userId === gone.userId) && before.filter((u) => u.userId !== gone.userId).every((u) => after.some((a) => a.userId === u.userId)));
+  console.log('PASS  deleteUser removes only the chosen user');
+}
+
 // Wrong comm key must give a clear message, unreachable machine must fail fast.
 {
   const sim = startSimulator({ port: 14387, commKey: 555 });

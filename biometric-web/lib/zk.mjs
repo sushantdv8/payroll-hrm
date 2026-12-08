@@ -1,12 +1,12 @@
-// Read-only client for eSSL / ZKTeco attendance machines: the "standalone SDK" protocol on port 4370 used by the
+// Client for eSSL / ZKTeco attendance machines: the "standalone SDK" protocol on port 4370 used by the
 // Attendance Management program and eTimeTrackLite. Works over TCP (newer firmware) or UDP (older firmware).
-// Packet layouts follow the open-source pyzk library. Nothing here writes to, clears or disables the machine.
+// Packet layouts follow the open-source pyzk library. It reads users and punches; the only call that changes a machine is deleteUser() (removes ONE user - the inactive-user cleanup).
 import net from 'node:net';
 import dgram from 'node:dgram';
 
 export const CMD = Object.freeze({
   CONNECT: 1000, EXIT: 1001, GET_VERSION: 1100, AUTH: 1102,
-  USERTEMP_RRQ: 9, OPTIONS_RRQ: 11, ATTLOG_RRQ: 13, GET_FREE_SIZES: 50, GET_TIME: 201,
+  DELETE_USER: 18, REFRESHDATA: 1013, USERTEMP_RRQ: 9, OPTIONS_RRQ: 11, ATTLOG_RRQ: 13, GET_FREE_SIZES: 50, GET_TIME: 201,
   PREPARE_DATA: 1500, DATA: 1501, FREE_DATA: 1502, DATA_WRRQ: 1503, DATA_RDY: 1504,
   ACK_OK: 2000, ACK_ERROR: 2001, ACK_DATA: 2002, ACK_RETRY: 2003, ACK_REPEAT: 2004, ACK_UNAUTH: 2005,
   ACK_UNKNOWN: 0xffff, REG_EVENT: 500,
@@ -228,6 +228,13 @@ export class ZKClient {
     return users;
   }
 
+  // Removes ONE user from the machine (his fingerprints, face, card and password go with him). uid is the machine's internal number from getUsers().
+  async deleteUser(uid) {
+    const data = Buffer.alloc(2); data.writeUInt16LE(uid, 0);
+    const res = await this.#command(CMD.DELETE_USER, data);
+    if (!res.ok) throw new ZKError(`Machine refused to remove the user (${codeName(res.code)})`);
+    try { await this.#command(CMD.REFRESHDATA, EMPTY, 3000); } catch { /* the machine refreshes by itself */ }
+  }
   // users: the list from getUsers(), needed by old 8-byte records that only carry the internal uid.
   async getAttendance(users = []) {
     const sizes = await this.getSizes();

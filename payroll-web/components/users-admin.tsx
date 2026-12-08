@@ -1,4 +1,5 @@
 'use client';
+import {searchMatch} from '@/lib/smart-search';
 import './hr-workspace.css';
 import './users-admin.css';
 import {useMemo,useState} from 'react';
@@ -34,7 +35,7 @@ export function UsersAdmin({dataset,companies,workspace}:{dataset:string;compani
  const canAllCompanies=superAdmin||!!own?.datasets.includes('*'),canAllUnits=superAdmin||!!own?.units.includes('*');
  const canUnit=(name:string)=>canAllUnits||!!own?.units.includes(name);
  const grantable=companies.filter(c=>canCompany(c.key));
- const shownCompanies=grantable.filter(c=>!companyFind||c.label.toLowerCase().includes(companyFind.toLowerCase()));
+ const shownCompanies=grantable.filter(c=>searchMatch(companyFind,c.label));
  const sections=useMemo(()=>accessSections,[]);
 
  function edit(u:UserRow){setError('');setDraft({username:u.username,name:u.name,role:u.role==='admin'?'admin':'user',password:'',active:u.active,revision:u.revision,permissions:{datasets:[...u.permissions.datasets],units:[...u.permissions.units],modules:Object.fromEntries(Object.entries(u.permissions.modules).map(([k,v])=>[k,[...v]]))}});}

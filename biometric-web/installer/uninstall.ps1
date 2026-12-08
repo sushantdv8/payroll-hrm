@@ -7,6 +7,7 @@ if ([System.Windows.Forms.MessageBox]::Show('Remove Biometric Attendance from th
 Get-Process node -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($dest, [StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 1
 foreach ($lnk in @((Join-Path ([Environment]::GetFolderPath('Desktop')) 'Biometric Attendance.lnk'), (Join-Path ([Environment]::GetFolderPath('Programs')) 'Biometric Attendance.lnk'))) { Remove-Item -LiteralPath $lnk -Force -ErrorAction SilentlyContinue }
+Remove-Item -LiteralPath (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup\Punch Sync.lnk') -Force -ErrorAction SilentlyContinue
 Remove-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\BiometricAttendance' -Recurse -Force -ErrorAction SilentlyContinue
 $keep = [System.Windows.Forms.MessageBox]::Show("Keep the downloaded attendance data?`n`nYes = keep it in $data (a later install will use it again).`nNo = delete all downloaded punches and machine settings from this computer.", $title, 'YesNo', 'Warning')
 if ($keep -eq 'No') { Remove-Item -LiteralPath $data -Recurse -Force -ErrorAction SilentlyContinue }

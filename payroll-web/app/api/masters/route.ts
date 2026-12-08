@@ -1,4 +1,5 @@
 import {masterDef,masterDefs,recordKey,cleanValues,trimCell,type MasterDef,type MasterRow,type MasterValues} from '@/lib/masters';
+import {requireConfirm} from '@/lib/confirm';
 import {ownerId,db,checkOrigin,fail,readBounded,RequestError,validDataset,drained} from '@/lib/server-store';
 import {loadMasterRows as load} from '@/lib/master-store';
 import {datasetKey} from '@/lib/full-import';
@@ -54,7 +55,7 @@ async function postHandler(request:Request){try{
  if(!Number.isInteger(input.revision)||input.revision<0)throw new RequestError('Invalid record.');
  const loaded=await load(owner,dataset,def);const byKey=new Map(loaded.rows.map(r=>[r.key,r]));
  const limit=keyed(def)?await employeeScope(owner,dataset,actor):null,columnsAllowed=writableColumns(actor,def.table,mode);
- if(input.action==='master-delete'){
+ if(input.action==='master-delete'){await requireConfirm('delete this master record');
   const row=typeof input.key==='string'?byKey.get(input.key):undefined;if(!row)throw new RequestError('This record is no longer available. Refresh the list.',404);
   needCode(limit,trimCell(row.values.emp_code));
   if(row.revision!==input.revision)throw new RequestError('This record changed in another window. Refresh and try again.',409);

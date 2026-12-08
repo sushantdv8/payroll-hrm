@@ -14,10 +14,10 @@
 //     PAYROLL_DATA_DIR      where the database lives (default: ~/payroll-data)
 //     PAYROLL_ENV_FILE      a settings file with KEY=VALUE lines (default: <PAYROLL_DATA_DIR>/app.env); real environment variables win over it.
 //                           For a hosting where the variables cannot be kept in a panel: the file can be made private (chmod 600) and holds the same names.
-//     BIOMETRIC_LINK_KEY    (optional) switches the office link on: the secret that the Server Link of the office computer sends with every call. The machines and the
+//     BIOMETRIC_LINK_KEY    (optional) switches the punch intake on: the secret that Punch Sync of the office computer sends with every call. The machines and the
 //                           Biometric Attendance app are in the office, so Biometric Machine Setup / Biometric Fetch reach them through that computer. Make it with
-//                           deploy/signin-layer/make-link-key.mjs. The application's fetch of http://relay.local is routed to the link (signin-layer/link.mjs).
-//     PAYROLL_HOSTED        default 1: this is a hosting, there is no Biometric Attendance app next to the server, so without the office link the machine screens say so
+//                           deploy/signin-layer/make-link-key.mjs. The pushed punches are handed to the application (signin-layer/link.mjs).
+//     PAYROLL_HOSTED        default 1: this is a hosting, there is no Biometric Attendance app next to the server, so the machine screens work from the punches the office computer pushes
 //                           instead of calling addresses that people type in. 0 only for a test that wants the Windows-style address box.
 //     PORT                  only for a test outside the hosting (the hosting ignores it)
 import crypto from 'node:crypto';
@@ -76,13 +76,10 @@ env.PAYROLL_INTERNAL_KEY = cfg.internalKey;
 const layer = createLayer(cfg, m => log('layer: ' + m));
 await listenOn(layer.server, cfg.port);
 log(`sign-in layer is listening for ${cfg.publicOrigin}`);
-// The office link (BIOMETRIC_LINK_KEY): the Biometric Attendance app and the machines are in the office, not here. The application asks that app with
-// fetch('http://relay.local/...'); the layer queues the request for the Server Link of the office computer and brings back its answer (signin-layer/link.mjs).
-env.PAYROLL_BIO_LINK = layer.link ? '1' : '';
-if (!('PAYROLL_HOSTED' in env)) env.PAYROLL_HOSTED = '1';   // a hosting has no Biometric Attendance app next to it: without the link the machine screens say so instead of calling typed-in addresses
-if (layer.link) log('office link is switched on (the Server Link of the office computer connects with BIOMETRIC_LINK_KEY)');
-const {relayFetch} = await import('../signin-layer/link.mjs');
-
+// The punch intake (BIOMETRIC_LINK_KEY): the machines are in the office, not here. A small program on an office computer pushes their punches to the layer
+// (POST /__link/punches), which hands them to the application (/api/machine-punches) to be kept in the database (signin-layer/link.mjs).
+if (!('PAYROLL_HOSTED' in env)) env.PAYROLL_HOSTED = '1';   // a hosting has no Biometric Attendance app next to it: the machine screens work from the pushed punches instead of calling typed-in addresses
+if (layer.link) log('punch intake is switched on (the Punch Sync of the office computer connects with BIOMETRIC_LINK_KEY)');
 // ---- 2. one process owns the database folder (a second copy running at the same time would damage it) ----
 const lockFile = path.join(dataDir, 'pg.lock');
 const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
@@ -92,6 +89,10 @@ for (let i = 0; i < 60; i++) {
   if (i === 0) log(`waiting for the previous copy (pid ${other}) to stop ...`);
   await new Promise(r => setTimeout(r, 1000));
 }
+// A copy that is still alive after the wait must NOT open the database as well: two copies writing the same folder break it (the database then cannot start: "could not locate a valid checkpoint
+// record"; this happened on 2026-11-10 and 2026-11-18). It stops instead and is started again by the hosting; the site is then briefly unreachable, never damaged.
+{ let holder = 0; try { holder = Number(fs.readFileSync(lockFile, 'utf8')); } catch { /* no lock */ }
+  if (holder && holder !== process.pid && alive(holder)) { log(`the previous copy (pid ${holder}) is still running after 60 s: not opening the database a second time. Stopping; the hosting starts this copy again.`); process.exit(1); } }
 fs.writeFileSync(lockFile, String(process.pid));
 const releaseLock = () => { try { if (Number(fs.readFileSync(lockFile, 'utf8')) === process.pid) fs.unlinkSync(lockFile); } catch { /* gone */ } };
 
@@ -110,7 +111,6 @@ try {
   const realFetch = globalThis.fetch;
   globalThis.fetch = async function routedFetch(input, init) {
     let url; try { url = new URL(typeof input === 'string' || input instanceof URL ? String(input) : input.url); } catch { return realFetch(input, init); }
-    if (url.hostname === 'relay.local') return relayFetch(layer.link, url, init);
     if (url.hostname !== 'gateway.local') return realFetch(input, init);
     const method = String(init?.method || (typeof input === 'object' && input.method) || 'GET').toUpperCase();
     const headers = {}; new Headers(init?.headers || {}).forEach((v, k) => { headers[k] = v; });

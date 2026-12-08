@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {requireConfirm} from '@/lib/confirm';
 import {ownerId,db,checkOrigin,fail,readBounded,RequestError,drained} from '@/lib/server-store';
 import {hrIdentity,initHr,passwordHash,constantEqual} from '@/lib/hr-store';
 import {logActivity,asIdentity,initActivity} from '@/lib/activity-store';
@@ -54,7 +55,7 @@ async function postHandler(request:Request){try{
  }
  needManager(actor);
 
- if(input?.action==='set-active'||input?.action==='reset-password'){
+ if(input?.action==='set-active'||input?.action==='reset-password'){await requireConfirm('change this login');
   const v=input.action==='set-active'?activeInput.parse(input):resetInput.parse(input);
   if(v.username.toLowerCase()===SUPER_ADMIN)throw new RequestError('The Super Admin login cannot be changed here.',400);
   const row=await db().prepare('SELECT data,revision FROM hr_users WHERE owner=? AND username=?').bind(owner,v.username).first<{data:string;revision:number}>();if(!row)throw new RequestError('This login does not exist.',404);
@@ -67,7 +68,7 @@ async function postHandler(request:Request){try{
   await log('active' in v?`${v.active?'Activated':'Deactivated'} ${roleLabel[target]} ${v.username}`:`Reset the password of ${roleLabel[target]} ${v.username}`);return Response.json({ok:true});
  }
 
- if(input?.action==='save'){
+ if(input?.action==='save'){await requireConfirm('save this login and its rights');
   const v=saveInput.parse(input).user;
   if(v.username.toLowerCase()===SUPER_ADMIN)throw new RequestError('The Super Admin login is reserved.',400);
   if(!mayManage(actor,v.role))throw new RequestError(v.role==='admin'?'Only the Super Admin can make an Admin.':'You cannot manage this login.',403);

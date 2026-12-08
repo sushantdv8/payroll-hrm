@@ -1,4 +1,6 @@
 'use client';
+import {searcher,employeeFields,type SearchHay,type SearchText} from '@/lib/smart-search';
+import {TickChips,FoundActions,addTerms,matchTerms} from './tick-chips';
 import {useEffect,useMemo,useState,type ReactNode} from 'react';
 import {createPortal} from 'react-dom';
 import {useQueries,useQuery,useQueryClient} from '@tanstack/react-query';
@@ -15,6 +17,8 @@ import {ageOn,csvCell,downloadText,estCode,leftOn,localDay,pfCodeOf} from './rep
 import type {Lists} from './reports/report-form';
 import './reports/reports.css';
 import './pf-forms.css';
+import {SmartDate} from './smart-date';
+import {DateRangePicker} from './date-range-picker';
 
 // Reports › P.F.Detail › "PF 19  10 C Reports" (P.F 19 & 10 C Form) and "PF KYC UPLOAD" (PF Data Upload).
 type Props={dataset:string;employees:Employee[];companyName:string;onClose:()=>void};
@@ -110,16 +114,20 @@ export function Pf19Form({dataset,employees,companyName,onClose}:Props){
  const [allChecked,setAllChecked]=useState(true);const [exceptions,setExceptions]=useState<Set<string>>(()=>new Set());const [gridFind,setGridFind]=useState('');
  const [pages,setPages]=useState<Page[]>([]);const [busy,setBusy]=useState(false);const [error,setError]=useState('');
  const filtered=useMemo(()=>sortEmployees(employees.filter(e=>(!pfCode||pfCodeOf(lists,e)===pfCode)&&(!subCmp||e.subCompany.trim().toLowerCase()===subCmp.toLowerCase())&&(!loc||e.location.trim().toLowerCase()===loc.toLowerCase())),sortOn),[employees,lists,pfCode,subCmp,loc,sortOn]);
- const q=search.trim().toLowerCase();const matches=(q?filtered.filter(e=>[e.paycode,e.cardNo,e.name].join(' ').toLowerCase().includes(q)):filtered);
+ const matches=(()=>{if(!search.trim())return filtered;const test=searcher(search);return filtered.filter(e=>test([e.paycode,e.cardNo,e.name,e.department],employeeFields(e)));})();
  const sel=employees.find(e=>e.id===selectedId);const selKey=sel?keyOf(sel):'';
  const rowQuery=useQuery({...mastersQuery(dataset,'tbemp',selKey),enabled:!!selKey});const selRow=rowQuery.data?.rows[0]?.values;
  const claim=sel?(drafts[selKey]??saved[selKey]??blankClaim(sel,selRow)):null;
  const edit=(patch:Partial<Claim>)=>{if(sel&&claim)setDrafts(d=>({...d,[selKey]:{...claim,...patch}}));};
  const byId=useMemo(()=>new Map(employees.map(e=>[e.id,e])),[employees]);
- const gq=gridFind.trim().toLowerCase();const grid=listed.flatMap(id=>{const e=byId.get(id);return e&&(!gq||[e.name,e.paycode,e.cardNo].join(' ').toLowerCase().includes(gq))?[e]:[];});
+ const gtest=searcher(gridFind);const grid=listed.flatMap(id=>{const e=byId.get(id);return e&&gtest([e.name,e.paycode,e.cardNo,e.department],employeeFields(e))?[e]:[];});
+ const [tickTerms,setTickTerms]=useState<string[]>([]);
+ const listedEmployees=listed.flatMap(id=>{const e=byId.get(id);return e?[e]:[];});
+ const pfHay=(e:Employee):[SearchHay,Record<string,SearchText>|undefined]=>[[e.name,e.paycode,e.cardNo,e.department],employeeFields(e)];
+ const applyTerms=(next:string[])=>{setTickTerms(next);setAllChecked(false);setExceptions(new Set(matchTerms(next,listedEmployees,pfHay).map(e=>e.id)));};
  const isChecked=(id:string)=>allChecked?!exceptions.has(id):exceptions.has(id);
  const toggle=(id:string)=>setExceptions(p=>{const n=new Set(p);if(n.has(id))n.delete(id);else n.add(id);return n;});
- const list=(ids:string[])=>{setListed(ids);setAllChecked(true);setExceptions(new Set());setGridFind('');};
+ const list=(ids:string[])=>{setListed(ids);setAllChecked(true);setExceptions(new Set());setGridFind('');setTickTerms([]);};
  function refresh(){if(from>to){setError('From date must be on or before To date.');return;}setError('');const ids=filtered.filter(e=>{const l=leftOn(e,extras[keyOf(e)]);return !!l&&l>=from&&l<=to;}).map(e=>e.id);list(ids);if(!ids.length)toast.info('No employee left between these dates.');}
  // Datenul: employees marked as left whose leaving date is blank (they never fall between From and To).
  function dateNull(){const ids=filtered.filter(e=>{const x=extras[keyOf(e)];return isLeft(e,x)&&!leftOn(e,x);}).map(e=>e.id);list(ids);toast.info(ids.length?`${ids.length} left employees have no leaving date.`:'Every left employee has a leaving date.');}
@@ -144,12 +152,12 @@ export function Pf19Form({dataset,employees,companyName,onClose}:Props){
     <label className="pf-line"><b>Location Name</b><select value={loc} onChange={e=>setLoc(e.target.value)}><option value="">All</option>{(lists.tblocation||[]).map(s=><option key={s.code} value={s.name}>{s.name}</option>)}</select></label>
     <fieldset><legend>Sort On</legend>{([['paycode','Paycode'],['card','Card No.'],['name','Employee Name']] as const).map(([v,l])=><label key={v} className="pf-check"><input type="radio" name="pf19-sort" checked={sortOn===v} onChange={()=>setSortOn(v)}/>{l}</label>)}</fieldset>
     <label className="pf-line"><b>Address Print</b><select value={addressPrint} onChange={e=>setAddressPrint(e.target.value)}><option value="main">Main Company Address</option><option value="location">Location Address</option><option value="none">No Address</option></select></label>
-    <div className="pf-line"><b>Print Date</b><span className="kyc-inline"><input type="date" aria-label="Print Date" value={printDate} onChange={e=>setPrintDate(e.target.value)}/><label className="pf-check"><input type="checkbox" checked={printDateShow} onChange={e=>setPrintDateShow(e.target.checked)}/>Print Date Show</label></span></div>
+    <div className="pf-line"><b>Print Date</b><span className="kyc-inline"><SmartDate aria-label="Print Date" value={printDate} onChange={setPrintDate}/><label className="pf-check"><input type="checkbox" checked={printDateShow} onChange={e=>setPrintDateShow(e.target.checked)}/>Print Date Show</label></span></div>
     <div><button type="button" className="pf-btn pf-grey" title="List the left employees who have no leaving date" onClick={dateNull}>Datenul</button></div>
    </div>
    <div className="pf19-mid">
     <h3>Employee Name</h3>
-    <input aria-label="Find employee" value={search} placeholder="Type paycode, card no. or name" onChange={e=>setSearch(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&matches[0])setSelectedId(matches[0].id);}}/>
+    <input aria-label="Find employee" data-enter-own="" value={search} placeholder="Type paycode, card no. or name" onChange={e=>setSearch(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&matches[0])setSelectedId(matches[0].id);}}/>
     <div className="pf-list" style={{height:'110px'}} role="listbox" aria-label="Employees">{matches.slice(0,300).map(e=><button type="button" role="option" aria-selected={e.id===selectedId} key={e.id} className={e.id===selectedId?'is-on':''} onClick={()=>setSelectedId(e.id)}>{e.paycode}  {e.name}{drafts[keyOf(e)]?' *':''}</button>)}{!matches.length&&<p>No employees.</p>}</div>
     <label className="pf-check"><input type="checkbox" disabled={!claim} checked={!!claim?.nonAdhar} onChange={e=>edit({nonAdhar:e.target.checked})}/>Non Adhar</label>
     <label className="pf-line"><span>Claim Type</span><select value={claim?.claimType??''} disabled={!claim} onChange={e=>edit({claimType:e.target.value})}><option value=""/>{CLAIM_TYPES.map(t=><option key={t}>{t}</option>)}</select></label>
@@ -173,8 +181,9 @@ export function Pf19Form({dataset,employees,companyName,onClose}:Props){
       <div className="pf19-kinds">{KINDS.map(([k,l])=><label key={k} className="pf-check"><input type="checkbox" checked={kinds[k]} onChange={e=>setKinds(p=>({...p,[k]:e.target.checked}))}/>{l}</label>)}</div></div>
      <div className="pf19-buttons"><button type="button" className="pf-btn pf-green" disabled={busy} onClick={()=>void generate()}>{busy?'Please Wait…':'Generate'}</button><button type="button" className="pf-btn pf-pink" onClick={onClose}>Close</button></div>
     </div>
-    <div className="pf19-range"><span>From</span><input type="date" aria-label="Left from" value={from} onChange={e=>setFrom(e.target.value)}/><span>To</span><input type="date" aria-label="Left to" value={to} onChange={e=>setTo(e.target.value)}/><button type="button" className="pf-btn pf-grey" onClick={refresh}>Refresh</button></div>
-    <div className="pf19-range"><label className="pf-check"><input type="checkbox" checked={allChecked&&exceptions.size===0} onChange={e=>{setAllChecked(e.target.checked);setExceptions(new Set());}}/>Checked For All Employee</label><input className="pf-find" aria-label="Find in the list" value={gridFind} onChange={e=>setGridFind(e.target.value)}/>{listed.length>0&&<span className="subtle">{listed.filter(isChecked).length} of {listed.length} ticked</span>}</div>
+    <div className="pf19-range"><span>Left between</span><DateRangePicker aria-label="Left between" from={from} to={to} onChange={(a,b)=>{setFrom(a);setTo(b);}}/><button type="button" className="pf-btn pf-grey" onClick={refresh}>Refresh</button></div>
+    <div className="pf19-range"><label className="pf-check"><input type="checkbox" checked={allChecked&&exceptions.size===0} onChange={e=>{setAllChecked(e.target.checked);setExceptions(new Set());setTickTerms([]);}}/>Checked For All Employee</label><input className="pf-find" aria-label="Find in the list" value={gridFind} onChange={e=>{const v=e.target.value;setGridFind(v);if(v.trim()&&allChecked&&exceptions.size===0&&tickTerms.length===0){const test=searcher(v);if(listed.some(id=>{const x=byId.get(id);return x&&test([x.name,x.paycode,x.cardNo,x.department],employeeFields(x));})){setAllChecked(false);setExceptions(new Set());}}}} onKeyDown={e=>{if(e.key==='Enter'&&gridFind.trim()){e.preventDefault();const next=addTerms(tickTerms,gridFind);if(next.length!==tickTerms.length){applyTerms(next);setGridFind('');}}}} title="Enter = add to the list; only the listed employees are ticked" placeholder="Find (101, 102 … then Enter)"/>{listed.length>0&&<span className="subtle">{listed.filter(isChecked).length} of {listed.length} ticked</span>}{gridFind.trim()&&<FoundActions found={grid.length} onOnly={()=>{setTickTerms([]);setAllChecked(false);setExceptions(new Set(grid.map(x=>x.id)));}} onAdd={()=>{setAllChecked(false);setExceptions(new Set([...listed.filter(isChecked),...grid.map(x=>x.id)]));}}/>}</div>
+    <TickChips terms={tickTerms} found={matchTerms(tickTerms,listedEmployees,pfHay).length} onRemove={t=>{const next=tickTerms.filter(x=>x!==t);if(next.length)applyTerms(next);else{setTickTerms([]);setAllChecked(true);setExceptions(new Set());}}} onClear={()=>{setTickTerms([]);setAllChecked(true);setExceptions(new Set());}}/>
     {error&&<ErrorMessage message={error}/>}
     <div className="pf-grid"><table><thead><tr><th/><th>Employee Name</th><th>Paycode</th><th>Card No.</th></tr></thead><tbody>{grid.map(e=><tr key={e.id}><td><input type="checkbox" aria-label={'Include '+e.name} checked={isChecked(e.id)} onChange={()=>toggle(e.id)}/></td><td>{e.name}</td><td>{e.paycode}</td><td>{e.cardNo}</td></tr>)}</tbody></table></div>
    </div>
@@ -228,8 +237,8 @@ export function PfKycUpload({dataset,employees,onClose}:Props){
  const [allEmp,setAllEmp]=useState(false);const [pfNoOn,setPfNoOn]=useState(false);const [pfNoText,setPfNoText]=useState('');const [docSel,setDocSel]=useState<Set<string>>(()=>new Set());
  const [busy,setBusy]=useState(false);const [error,setError]=useState('');const [asking,setAsking]=useState(false);
  const pfNoOf=(e:Employee)=>extras[keyOf(e)]?.pfNo?.trim()||'';
- const list=useMemo(()=>{const q=search.trim().toLowerCase();const pf=(e:Employee)=>extras[keyOf(e)]?.pfNo?.trim()||'';
-  const xs=employees.filter(e=>(withLeft||!isLeft(e,extras[keyOf(e)]))&&(!q||[e.paycode,e.cardNo,e.name,pf(e)].join(' ').toLowerCase().includes(q)));
+ const list=useMemo(()=>{const test=searcher(search);const pf=(e:Employee)=>extras[keyOf(e)]?.pfNo?.trim()||'';
+  const xs=employees.filter(e=>(withLeft||!isLeft(e,extras[keyOf(e)]))&&test([e.paycode,e.cardNo,e.name,pf(e),e.department],{...employeeFields(e),pf:pf(e),pfno:pf(e)}));
   return [...xs].sort((a,b)=>orderBy==='name'?a.name.localeCompare(b.name):orderBy==='pfno'?((pf(a)?0:1)-(pf(b)?0:1)||pf(a).localeCompare(pf(b),undefined,{numeric:true})||ordinal(a.paycode,b.paycode)):ordinal(a.paycode,b.paycode));},[employees,extras,withLeft,search,orderBy]);
  const sel=employees.find(e=>e.id===selectedId);const selKey=sel?keyOf(sel):'';
  const rowQuery=useQuery({...mastersQuery(dataset,'tbemp',selKey),enabled:!!selKey});const row=rowQuery.data?.rows[0];
@@ -304,7 +313,7 @@ export function PfKycUpload({dataset,employees,onClose}:Props){
      <b>Bank Kyc Name</b><input aria-label="Bank Kyc Name" className="span3" value={kyc?.kycName??''} disabled={off} onChange={e=>edit({kycName:e.target.value})}/>
      {text('Pan No','pan')}{text('KYC Pan','panKyc')}
      {text('Aadhar No','aadhaar')}{text('KYC Adhar','adharKyc')}
-     {text('Pass Port No.','passport')}<span className="kyc-inline span2"><b>From</b><input type="date" aria-label="Passport valid from" value={kyc?.passFrom??''} disabled={off} onChange={e=>edit({passFrom:e.target.value})}/><b>To</b><input type="date" aria-label="Passport valid to" value={kyc?.passTo??''} disabled={off} onChange={e=>edit({passTo:e.target.value})}/></span>
+     {text('Pass Port No.','passport')}<span className="kyc-inline span2"><b>Valid</b><DateRangePicker aria-label="Passport valid" allowEmpty emptyText="Not set" presets={false} disabled={off} from={kyc?.passFrom??''} to={kyc?.passTo??''} onChange={(a,b)=>edit({passFrom:a,passTo:b})}/></span>
      {text('Election Card','election')}<span className="kyc-inline span2"><b>Ration Card</b><input aria-label="Ration Card" value={kyc?.ration??''} disabled={off} onChange={e=>edit({ration:e.target.value})}/><b>NPR</b><input aria-label="NPR" value={kyc?.npr??''} disabled={off} onChange={e=>edit({npr:e.target.value})}/></span>
      <b>Education</b><select aria-label="Education" className="span3" value={kyc?.edu??'0'} disabled={off} onChange={e=>edit({edu:e.target.value})}>{EDUCATION.map(([c,l],i)=><option key={c} value={String(i)}>{c} {l}</option>)}</select>
      <b>Is Handicapped(Y/N)</b><span className="kyc-inline span3"><select aria-label="Is Handicapped" style={{width:'60px',flex:'none'}} value={kyc?.handi??'N'} disabled={off} onChange={e=>edit({handi:e.target.value})}><option>N</option><option>Y</option></select><select aria-label="Handicap category" value={kyc?.handiType??'0'} disabled={off||kyc?.handi!=='Y'} onChange={e=>edit({handiType:e.target.value})}>{HANDICAP.map(([c,l],i)=><option key={l} value={String(i)}>{c?`${c} ${l}`:l}</option>)}</select></span>
@@ -326,7 +335,7 @@ export function PfKycUpload({dataset,employees,onClose}:Props){
     <div className="kyc-opts">
      <div className="row" role="radiogroup" aria-label="Submitted">{([['all','ALL'],['unsub','UnSubmitted'],['sub','Submitted']] as const).map(([s,l])=><label key={s} className="pf-check"><input type="radio" name="kyc-status" checked={status===s} onChange={()=>setStatus(s)}/>{l}</label>)}</div>
      <div className="row"><label className="pf-check"><input type="checkbox" checked={selectEmp} onChange={e=>setSelectEmp(e.target.checked)}/>Select Employee</label><span>Sel. ID <b>{sel?.paycode||''}</b></span></div>
-     <div className="row"><label className="pf-check"><input type="checkbox" checked={subRange} onChange={e=>setSubRange(e.target.checked)}/>Submitted From</label><input type="date" aria-label="Submitted from" value={subFrom} onChange={e=>setSubFrom(e.target.value)}/><span>To</span><input type="date" aria-label="Submitted to" value={subTo} onChange={e=>setSubTo(e.target.value)}/></div>
+     <div className="row"><label className="pf-check"><input type="checkbox" checked={subRange} onChange={e=>setSubRange(e.target.checked)}/>Submitted From</label><DateRangePicker aria-label="Submitted between" allowEmpty emptyText="Any date" from={subFrom} to={subTo} onChange={(a,b)=>{setSubFrom(a);setSubTo(b);}}/></div>
      <div className="row"><label className="pf-check"><input type="checkbox" checked={allEmp} onChange={e=>setAllEmp(e.target.checked)}/>All Employee</label><label className="pf-check"><input type="checkbox" checked={pfNoOn} onChange={e=>setPfNoOn(e.target.checked)}/>PF No</label><input className="pfno" aria-label="PF No" value={pfNoText} onChange={e=>setPfNoText(e.target.value)}/></div>
     </div>
     <div><label className="pf-check"><input type="checkbox" checked={docSel.size===DOCS.length} onChange={e=>setDocSel(new Set(e.target.checked?DOCS.map(d=>d.code):[]))}/>ALL</label>

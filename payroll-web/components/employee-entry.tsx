@@ -1,4 +1,5 @@
 'use client';
+import {searcher,employeeFields} from '@/lib/smart-search';
 import {useMemo,useRef,useState} from 'react';
 import {useQueries,useQuery,useQueryClient} from '@tanstack/react-query';
 import {ArrowLeft,Ban,Download,FilePlus2,ImagePlus,Pencil,Save,Search,Trash2,X} from 'lucide-react';
@@ -10,15 +11,19 @@ import {deleteRecord,exportExcel,requestJson,saveRecord} from '@/lib/client-api'
 import {Button} from '@/components/ui/button';
 import {ConfirmDelete,ErrorMessage} from './payroll-controls';
 import {useRights} from './access-context';import './employee-entry.css';
+import {EmployeeExcel} from './employee-excel';
+import {groupOfPaycode,moveToComplianceGroup,putComplianceGroup,paycodeKey,type ComplianceGroup} from '@/lib/compliance-groups';
+import {COMPLIANCE_SHEET_GROUPS} from '@/lib/rachi-sheet-groups';
 
 type Row=Record<string,string>;
+type ComplianceMasterRow={group:string;paycode:string;uan:string;esiNo:string;basic:number|null;hra:number|null;conv:number|null;rateTotal:number|null};
 type Draft={app:Employee;emp:Row;exp:Row;ref:Row;fam:Row;nom:Row;rates:Record<string,{rt1:string;rt2:string}>};
 type Opt={value:string;label:string};
 const o=(...labels:string[]):Opt[]=>labels.map((label,value)=>({value:String(value),label}));
 // Code lists follow the order of the original combo boxes (checked against the data where possible: 0 = Male / Hindu / Active).
 const SEX=o('Male','Female'),MARITAL=o('Married','Unmarried','Other'),BLOOD=o('None','A+','A-','B+','B-','AB+','AB-','O+','O-'),RELIGION=o('Hindu','Muslim','Other'),ACTIVE=o('Active','Left');
 const WEEKDAY=o('Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'),EXTRA_OFF=o('None','Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday');
-const SHIFT_TYPE=o('Within'),PUNCH=o('General'),EMP_STATUS=o('Permanant'),SAL_MODE=o('Monthly','Daily','Daily (2)'),PAY_MODE=o('Bank','Cheque','Cash'),OT_TYPE=o('None');
+const SHIFT_TYPE=o('Within'),PUNCH=o('General'),EMP_STATUS=o('Permanant'),SAL_MODE=o('Staff - Monthly salary','Worker - Daily (per day) salary','Worker - Daily (2)'),SAL_TYPE_OPTIONS:Opt[]=[{value:'',label:'- Select the type -'},...SAL_MODE],PAY_MODE=o('Bank','Cheque','Cash'),OT_TYPE=o('None');
 const SIDE_TABLES=['tbemp','tbemp_exp','tbemp_ref','tbemp_fam','tbemp_nom'] as const;
 const LIST_TABLES=['tbsubcmp','tblocation','tbdephead','tbdep','tbdes','tbcat','tbsalg','tblvgrade','tbshift','tbbank','tbearn','tbmisc'] as const;
 const numeric=(a:string,b:string)=>a.localeCompare(b,undefined,{numeric:true});
@@ -34,7 +39,7 @@ function Sel({value,options,onChange,disabled,label}:{value:string;options:Opt[]
  return <select aria-label={label} className="ee-input" disabled={disabled} value={value} onChange={e=>onChange(e.target.value)}>{list.map(x=><option key={x.value} value={x.value}>{x.label}</option>)}</select>;
 }
 
-export function EmployeeEntry({dataset,employees,companyName,onChange}:{dataset:string;employees:Employee[];companyName:string;onChange:()=>Promise<unknown>}){
+export function EmployeeEntry({dataset,employees,companyName,onChange,variant}:{dataset:string;employees:Employee[];companyName:string;onChange:()=>Promise<unknown>;variant?:string}){
  const client=useQueryClient();
  const rights=useRights('master/employee');const noRight=(ok:boolean,what:string)=>ok?undefined:`You do not have ${what} permission here.`;
  const [mode,setMode]=useState<'grid'|'detail'>('grid');const [selectedId,setSelectedId]=useState<string|null>(null);const [editing,setEditing]=useState(false);const [isNew,setIsNew]=useState(false);
@@ -43,6 +48,12 @@ export function EmployeeEntry({dataset,employees,companyName,onChange}:{dataset:
  const extras=useQuery({queryKey:['employee-extras',dataset],queryFn:({signal})=>requestJson<{extras:Record<string,Extra>}>('/api/employee-extras?'+new URLSearchParams({dataset}),{signal}),refetchOnWindowFocus:false,staleTime:600000});
  const lists=useQueries({queries:LIST_TABLES.map(t=>masters(dataset,t)),combine:rs=>Object.fromEntries(LIST_TABLES.map((t,k)=>{const def=masterDef(t)!;return [t,(rs[k].data?.rows||[]).map(r=>({code:trimCell(r.values[def.key[def.key.length-1]]),name:def.nameCol?trimCell(r.values[def.nameCol]):'',values:r.values})).sort((a,b)=>numeric(a.code,b.code))];})) as Record<string,{code:string;name:string;values:MasterValues}[]>});
  const rates=useQuery(masters(dataset,'tbsal'));
+ // Compliance workspace: the group of the monthly salary sheets each employee is in (kept in the compliance workspace only; the employee record itself is not changed).
+ const compliance=variant==='rachi';const groupsQ=useQuery({queryKey:['compliance-groups',dataset],queryFn:({signal})=>requestJson<{groups:ComplianceGroup[]}>('/api/salary-groups?'+new URLSearchParams({dataset}),{signal}),enabled:compliance,refetchOnWindowFocus:false});const groups=groupsQ.data?.groups||[];
+ const complianceMasterQ=useQuery({queryKey:['compliance-employee-master',dataset],queryFn:({signal})=>requestJson<{employees:ComplianceMasterRow[]}>('/api/rachi-employee-master?'+new URLSearchParams({dataset}),{signal}),enabled:compliance,refetchOnWindowFocus:false});const complianceMaster=complianceMasterQ.data?.employees||[];
+ const groupNames=[...new Set([...Object.keys(COMPLIANCE_SHEET_GROUPS),...groups.map(g=>g.name)])];
+ async function setGroup(e:Employee,target:string){if(groupOfPaycode(groups,e.paycode)===target)return;setBusy(true);try{const next=await moveToComplianceGroup(dataset,groups,e.paycode,target);client.setQueryData(['compliance-groups',dataset],{groups:next});toast.success(target?`${e.name} is in the group ${target}.`:`${e.name} is in no group.`);}catch(err){toast.error((err as Error).message);}finally{setBusy(false);}}
+ async function matchGroups(){if(!window.confirm('Put the employees of the October 2026 sheets in the groups ADMIN, TAILORS, UNIT 1 and UNIT 2? The present paycodes of these four groups are replaced.'))return;setBusy(true);try{let latest=groups;for(const [name,list] of Object.entries(COMPLIANCE_SHEET_GROUPS))latest=await putComplianceGroup(dataset,name,list);client.setQueryData(['compliance-groups',dataset],{groups:latest});toast.success('The four groups now match the October 2026 sheets.');}catch(err){toast.error((err as Error).message);}finally{setBusy(false);}}
  const selected=employees.find(e=>e.id===selectedId)||null;const empKey=selected?keyOf(selected):'';
  const side=useQueries({queries:SIDE_TABLES.map(t=>({...masters(dataset,t,empKey),enabled:mode==='detail'&&!!empKey&&!isNew}))});
  const sideRows=side.map(q=>q.data?.rows[0]);const sideReady=isNew||side.every(q=>!q.isPending);
@@ -60,18 +71,20 @@ export function EmployeeEntry({dataset,employees,companyName,onChange}:{dataset:
   rates:Object.fromEntries(heads.map(h=>{const r=empRates.get(h.code);return [h.code,{rt1:trimCell(r?.values.rt1)||'0',rt2:trimCell(r?.values.rt2)||'0'}];}))});
  const initial=useRef('');
  // View mode shows the saved data directly; Modify / New work on an editable copy.
- const viewDraft=mode==='detail'&&selected&&sideReady&&!isNew?buildDraft(selected,sideRows):null;
+ const baseViewDraft=mode==='detail'&&selected&&sideReady&&!isNew?buildDraft(selected,sideRows):null;
+ const importedMaster=selected?complianceMaster.find(r=>paycodeKey(r.paycode)===paycodeKey(selected.paycode)):undefined;
+ const viewDraft=baseViewDraft&&compliance?{...baseViewDraft,app:{...baseViewDraft.app,uan:importedMaster?.uan||baseViewDraft.app.uan,esicNo:importedMaster?.esiNo||baseViewDraft.app.esicNo},emp:{...baseViewDraft.emp,pf_no:importedMaster?.uan||baseViewDraft.emp.pf_no,esi_no:importedMaster?.esiNo||baseViewDraft.emp.esi_no}}:baseViewDraft;
  const draft=editing?editDraft:viewDraft;
  function modify(){if(!viewDraft)return;initial.current=JSON.stringify(viewDraft);setDraft(viewDraft);setEditing(true);setError('');}
 
  function open(id:string){setSelectedId(id);setIsNew(false);setEditing(false);setError('');setMode('detail');setTab('personal');setDraft(null);}
- function startNew(){const e=emptyEmployee();e.paycode='';e.name='';e.dataset=dataset;e.active=true;const d=buildDraft(e,[]);d.emp.emp_code=e.id;
+ function startNew(){const e=emptyEmployee();e.paycode='';e.name='';e.dataset=dataset;e.active=true;const d=buildDraft(e,[]);d.emp.emp_code=e.id;d.emp.sal_mode='';   // the Salary Type (Staff / Worker) must be chosen for every new employee
   // A new employee starts without rates (buildDraft would otherwise take the rates of the employee shown before).
   d.rates=Object.fromEntries(heads.map(h=>[h.code,{rt1:'0',rt2:'0'}]));initial.current='';setDraft(d);setSelectedId(null);setIsNew(true);setEditing(true);setMode('detail');setTab('personal');setError('');}
  function cancel(){setError('');setDraft(null);setEditing(false);if(isNew){setIsNew(false);setMode('grid');}}
  function back(){if(editing){toast.error('Save or cancel the current entry first.');return;}setMode('grid');}
  function find(next:boolean){const q=findText.trim().toLowerCase();if(!q)return;const get:(e:Employee)=>string=serch==='card'?e=>e.cardNo:serch==='name'?e=>e.name:serch==='father'?e=>e.fatherName:e=>e.paycode;
-  const start=next&&selectedId?shown.findIndex(e=>e.id===selectedId)+1:0;const hit=[...shown.slice(start),...shown.slice(0,start)].find(e=>get(e).toLowerCase().includes(q));
+  const start=next&&selectedId?shown.findIndex(e=>e.id===selectedId)+1:0;const test=searcher(findText);const ordered=[...shown.slice(start),...shown.slice(0,start)];const hit=ordered.find(e=>get(e).toLowerCase().includes(q))||ordered.find(e=>test([e.paycode,e.cardNo,e.name,e.fatherName,e.department,e.designation,e.location],employeeFields(e)));
   if(!hit){toast.error('Not found');return;}const index=shown.indexOf(hit);if(index>=limit)setLimit(index+50);setSelectedId(hit.id);setFoundSno(String(index+1));setTimeout(()=>document.getElementById('ee-row-'+hit.id)?.scrollIntoView({block:'center'}),50);}
 
  const set=(part:keyof Omit<Draft,'app'|'rates'>,col:string,value:string)=>setDraft(d=>d?{...d,[part]:{...d[part],[col]:value}}:d);
@@ -84,12 +97,12 @@ export function EmployeeEntry({dataset,employees,companyName,onChange}:{dataset:
   await requestJson('/api/masters',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'master-save',table,dataset,key:existing?existing.key:null,revision:existing?existing.revision:0,values:body})});}
  async function save(){if(!draft)return;setBusy(true);setError('');
   try{
-   const e=draft.emp;const label=(list:Opt[],v:string)=>list.find(x=>x.value===v)?.label||'';
+   const e=draft.emp;const label=(list:Opt[],v:string)=>list.find(x=>x.value===v)?.label||'';if(!e.sal_mode)throw new Error('Select the Salary Type on the Salary tab: Staff (monthly salary) or Worker (per day salary).');
    const before=initial.current?JSON.parse(initial.current) as Draft:null;
    // Imported employees keep "not confirmed" (null) until the Active field is actually changed.
    const active=draft.app.active===null&&before?.emp.emp_act===e.emp_act?null:e.emp_act!=='1';
    const app:Employee={...draft.app,sex:label(SEX,e.emp_sex),maritalStatus:label(MARITAL,e.emp_marital),bloodGroup:e.emp_bg==='0'?'':label(BLOOD,e.emp_bg),religion:label(RELIGION,e.emp_relg),
-    salaryMode:e.sal_mode==='0'?'Monthly':'',paymentMode:(label(PAY_MODE,e.pay_mode)||'') as Employee['paymentMode'],active};
+    salaryMode:(e.sal_mode==='0'?'Monthly':e.sal_mode?'Daily':'') as Employee['salaryMode'],paymentMode:(label(PAY_MODE,e.pay_mode)||'') as Employee['paymentMode'],active};
    const saved=await saveRecord<Employee>('employee-save',app);const key=keyOf(saved);
    for(const [k,table] of [['emp','tbemp'],['exp','tbemp_exp'],['ref','tbemp_ref'],['fam','tbemp_fam'],['nom','tbemp_nom']] as const){if(before&&JSON.stringify(before[k])===JSON.stringify(draft[k]))continue;await saveMaster(table,isNew?undefined:sideRows[SIDE_TABLES.indexOf(table)],draft[k],key);}
    for(const h of heads){const r=draft.rates[h.code];const old=empRates.get(h.code);const changed=!old?(Number(r.rt1)||Number(r.rt2)):(trimCell(old.values.rt1)!==r.rt1||trimCell(old.values.rt2)!==r.rt2);
@@ -114,19 +127,19 @@ export function EmployeeEntry({dataset,employees,companyName,onChange}:{dataset:
  const grid=(part:'exp'|'ref'|'fam'|'nom',rows:number[],cols:[string,string,string?][])=><div className="ee-grid-wrap"><table className="ee-grid"><thead><tr><th>Sno</th>{cols.map(([,h])=><th key={h}>{h}</th>)}</tr></thead><tbody>{rows.map(k=><tr key={k}><td>{k}</td>{cols.map(([pattern,h,type])=>{const col=pattern.replace('#',String(k));return <td key={h}>{type==='flag'?<input type="checkbox" aria-label={h+' '+k} disabled={ro} checked={draft?.[part][col]==='1'} onChange={e=>set(part,col,e.target.checked?'1':'0')}/>:<input className="ee-cell" aria-label={h+' '+k} type={type||'text'} disabled={ro} value={draft?.[part][col]??''} onChange={e=>set(part,col,e.target.value)}/>}</td>;})}</tr>)}</tbody></table></div>;
 
  const header=<div className="ee-serch"><fieldset><legend>Serch</legend>{[['paycode','Paycode'],['card','Card No'],['name','Employee Name'],['father','Father Name']].map(([v,l])=><label key={v}><input type="radio" name="ee-serch" checked={serch===v} onChange={()=>setSerch(v)}/>{l}</label>)}</fieldset>
-  <input className="ee-input ee-find" aria-label="Search value" value={findText} onChange={e=>setFindText(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')find(false);}} placeholder="Please Enter For Search"/>
+  <input className="ee-input ee-find" data-enter-own="" aria-label="Search value" value={findText} onChange={e=>setFindText(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')find(false);}} placeholder="Please Enter For Search"/>
   <Button size="sm" variant="outline" onClick={()=>find(false)}><Search size={14}/>Find</Button><Button size="sm" variant="outline" onClick={()=>find(true)}>Find Next</Button><input className="ee-input ee-sno" aria-label="Found row" value={foundSno} readOnly/>
   <label className="ee-inline">Location Name<select className="ee-input" value={location} onChange={e=>setLocation(e.target.value)}><option value="all">All Location</option>{locations.map(l=><option key={l} value={l}>{l}</option>)}</select></label></div>;
 
  if(mode==='grid')return <div className="ee-window">
   <div className="ee-title"><h1>Employee Entry</h1><span className="subtle">{companyName}</span></div>
   {header}
-  <div className="ee-main-grid"><table className="ee-list"><thead><tr>{['Sno','Paycode','Card No.','Employee Name','Father/Husband  Name','D. O. J.','Resign Dt','Designation','Department','Location','Sub Company'].map(h=><th key={h}>{h}</th>)}</tr></thead>
-   <tbody>{shown.slice(0,limit).map((e,i)=><tr key={e.id} id={'ee-row-'+e.id} className={e.id===selectedId?'is-selected':''} onClick={()=>setSelectedId(e.id)} onDoubleClick={()=>open(e.id)} tabIndex={0} onKeyDown={ev=>{if(ev.key==='Enter')open(e.id);}}><td className="ee-sno-cell">{i+1}</td><td>{e.paycode}</td><td>{e.cardNo}</td><td>{e.name}</td><td>{e.fatherName}</td><td>{dmy(e.doj)}</td><td>{dmy(realResignDate(e))}</td><td>{e.designation}</td><td>{e.department}</td><td>{e.location}</td><td>{e.subCompany}</td></tr>)}</tbody></table>
+  <div className="ee-main-grid"><table className="ee-list"><thead><tr>{['Sno','Paycode','Card No.','Employee Name','Father/Husband  Name','D. O. J.','Resign Dt','Designation','Department','Location','Sub Company',...(compliance?['Group']:[])].map(h=><th key={h}>{h}</th>)}</tr></thead>
+   <tbody>{shown.slice(0,limit).map((e,i)=><tr key={e.id} id={'ee-row-'+e.id} className={e.id===selectedId?'is-selected':''} onClick={()=>setSelectedId(e.id)} onDoubleClick={()=>open(e.id)} tabIndex={0} onKeyDown={ev=>{if(ev.key==='Enter')open(e.id);}}><td className="ee-sno-cell">{i+1}</td><td>{e.paycode}</td><td>{e.cardNo}</td><td>{e.name}</td><td>{e.fatherName}</td><td>{dmy(e.doj)}</td><td>{dmy(realResignDate(e))}</td><td>{e.designation}</td><td>{e.department}</td><td>{e.location}</td><td>{e.subCompany}</td>{compliance&&<td>{groupOfPaycode(groups,e.paycode)}</td>}</tr>)}</tbody></table>
    {shown.length>limit&&<button type="button" className="ee-more" onClick={()=>setLimit(l=>l+500)}>Show more ({shown.length-limit} more)</button>}</div>
   <div className="ee-bottom"><fieldset><legend>Filter On</legend>{[['all','All Employee'],['working','Only Working'],['resign','Only Resign']].map(([v,l])=><label key={v}><input type="radio" name="ee-filter" checked={filterOn===v} onChange={()=>setFilterOn(v)}/>{l}</label>)}</fieldset>
    <fieldset className="ee-sorting"><legend>Sorting On</legend>{SORTS.map(([v,l])=><label key={v}><input type="radio" name="ee-sort" checked={sortOn===v} onChange={()=>setSortOn(v)}/>{l}</label>)}</fieldset>
-   <div className="ee-grid-actions"><span className="subtle">{shown.length} employees · double-click a row to open it</span><Button disabled={!rights.add} title={noRight(rights.add,'Add')} onClick={startNew}><FilePlus2 size={16}/>New</Button><Button variant="outline" disabled={!selectedId} onClick={()=>selectedId&&open(selectedId)}><Pencil size={16}/>Open</Button><Button variant="outline" onClick={download}><Download size={16}/>Excel</Button></div></div>
+   <div className="ee-grid-actions"><span className="subtle">{shown.length} employees · double-click a row to open it</span><Button disabled={compliance||!rights.add} title={noRight(rights.add,'Add')} onClick={startNew}><FilePlus2 size={16}/>New</Button><Button variant="outline" disabled={!selectedId} onClick={()=>selectedId&&open(selectedId)}><Pencil size={16}/>Open</Button><Button variant="outline" onClick={download}><Download size={16}/>Excel</Button>{!compliance&&<EmployeeExcel dataset={dataset} list={shown} all={employees} onChange={onChange} canEdit={!!rights.edit}/>}{compliance&&<Button variant="outline" disabled={busy} onClick={()=>void matchGroups()}>Match groups to October sheets</Button>}</div></div>
  </div>;
 
  const tabs:[string,string][]=[['personal','Personal'],['professional','Professional'],['salary','Salary'],['pfesi','PF  &  ESI'],['others','Others']];
@@ -134,6 +147,7 @@ export function EmployeeEntry({dataset,employees,companyName,onChange}:{dataset:
  const d=draft;
  return <div className="ee-window">
   <div className="ee-title"><h1>Employee Entry</h1><span className="subtle">{isNew?'New employee':selected?`${selected.name} · ${selected.paycode}`:''}</span>{editing&&<span className="unsaved-badge">{isNew?'New entry':'Modifying'}</span>}</div>
+  {compliance&&selected&&!isNew&&<div className="ee-cols"><label><span>Compliance group</span><select className="ee-input" aria-label="Compliance group" disabled={busy||groupsQ.isPending} value={groupOfPaycode(groups,selected.paycode)} onChange={ev=>void setGroup(selected,ev.target.value)}><option value="">- No group -</option>{groupNames.map(n=><option key={n} value={n}>{n}</option>)}</select></label></div>}
   {!d?<div className="ee-page"><p role="status">Loading employee…</p></div>:<>
   <div className="ee-tabs" role="tablist">{tabs.map(([v,l])=><button key={v} type="button" role="tab" aria-selected={tab===v} className={tab===v?'is-active':''} onClick={()=>setTab(v)}>{l}</button>)}</div>
   <fieldset className="ee-page" disabled={busy}>
@@ -153,12 +167,12 @@ export function EmployeeEntry({dataset,employees,companyName,onChange}:{dataset:
     <h3 className="ee-grid-title">Last Experiance In Diffrent Companies</h3>{grid('exp',[1,2,3],[['ecomp_name#','Company'],['dof#','From','date'],['dot#','To','date'],['exp_time#','Period'],['designation#','Designation'],['res_resign#','Reason of resign'],['ecomp_add#','Address']])}
     <h3 className="ee-grid-title">Refrences</h3><div className="ee-grid-wrap"><table className="ee-grid"><thead><tr><th>Sno</th>{['Ref.Name','Address','Phone','Designation','Relation','No Of Year'].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{[1,2].map(k=><tr key={k}><td>{k}</td>{['ref_name','ref_add','ref_ph','ref_desig','ref_rel',k===1?'ref_year':'ref_yer'].map(c=>{const col=c+k;return <td key={col}><input className="ee-cell" aria-label={col} disabled={ro} value={d.ref[col]??''} onChange={e=>set('ref',col,e.target.value)}/></td>;})}</tr>)}</tbody></table></div></>}
 
-   {tab==='salary'&&<><h3 className="ee-grid-title">Salary Rate History</h3><div className="ee-grid-wrap ee-history">{hist.length?<table className="ee-grid"><thead><tr><th>Month-Year</th><th>Total</th>{histLabels.map(l=><th key={l}>{l}</th>)}</tr></thead><tbody>{hist.map(h=><tr key={h.month}><td>{h.month.slice(5)}-{h.month.slice(0,4)}</td><td className="num">{h.total}</td>{histLabels.map(l=><td key={l} className="num">{h.rates.find(r=>r.label===l)?.rate??''}</td>)}</tr>)}</tbody></table>:<p className="subtle">{history.isFetching?'Loading…':'No saved salary rates for this employee.'}</p>}</div>
+   {tab==='salary'&&<>{compliance&&<><h3 className="ee-grid-title">October 2026 sheet salary master</h3><div className="ee-compliance-rates"><div className="ee-cols">{([['Basic',importedMaster?.basic],['HRA',importedMaster?.hra],['Conv',importedMaster?.conv],['Rate Total',importedMaster?.rateTotal]] as [string,number|null|undefined][]).map(([label,value])=><label key={label}><span>{label}</span><input className="ee-input" value={value==null?'':String(value)} readOnly/></label>)}</div><small>Values are from the October 2026 compliance sheet for {importedMaster?.group||'this employee'}; blank cells remain blank.</small></div></>}<h3 className="ee-grid-title">Salary Rate History</h3><div className="ee-grid-wrap ee-history">{hist.length?<table className="ee-grid"><thead><tr><th>Month-Year</th><th>Total</th>{histLabels.map(l=><th key={l}>{l}</th>)}</tr></thead><tbody>{hist.map(h=><tr key={h.month}><td>{h.month.slice(5)}-{h.month.slice(0,4)}</td><td className="num">{h.total}</td>{histLabels.map(l=><td key={l} className="num">{h.rates.find(r=>r.label===l)?.rate??''}</td>)}</tr>)}</tbody></table>:<p className="subtle">{history.isFetching?'Loading…':'No saved salary rates for this employee.'}</p>}</div>
     <div className="ee-salary"><div><table className="ee-grid ee-rates"><thead><tr><th>Head</th><th>Rate 1</th><th>Rate 2</th></tr></thead><tbody>{heads.map(h=><tr key={h.code}><th>{h.name}</th>{(['rt1','rt2'] as const).map(c=><td key={c}><input className="ee-cell" type="number" step="any" aria-label={h.name+' '+c} disabled={ro} value={d.rates[h.code]?.[c]??'0'} onChange={e=>setDraft(x=>x?{...x,rates:{...x.rates,[h.code]:{...(x.rates[h.code]||{rt1:'0',rt2:'0'}),[c]:e.target.value}}}:x)}/></td>)}</tr>)}
       <tr><th>Total</th><td className="num">{heads.reduce((s,h)=>s+(Number(d.rates[h.code]?.rt1)||0),0)}</td><td className="num">{heads.reduce((s,h)=>s+(Number(d.rates[h.code]?.rt2)||0),0)}</td></tr></tbody></table></div>
      <div className="ee-cols">{pair('Fooding Rate 1 or 2','food1','food2')}{pair('Tea  1 or 2','tea1','tea2')}{pair('Incentive  1 or 2','incent1','incent2')}{pair('Conv.Rate 1 or 2','conv1','conv2')}{pair('Add.Salary 1 or 2','add_s1','add_s2')}{pair('Night 1 or 2','night1','night2')}{pair('Sales Ince. 1 or 2','sales1','sales2')}{pair('O.T.Rate / OT limit','ot_rate','ot_limit')}{eText('Bus Fare/Cab','emp','bus_amt','number')}{eSel('Overtime Type','ot_type',OT_TYPE)}</div>
      <div className="ee-cols ee-flags">{flag('Food Allow','emp','food_alw')}{flag('Tea Allow','emp','tea_alw')}{flag('Inc. Allow','emp','incent_alw')}{flag('Conv.Allow','emp','conv_alw')}{flag('Add. Allow','emp','add_s_alw')}{flag('Night Allow','emp','night_alw')}{flag('Sales In. Alw.','emp','sales_alw')}{flag('Bus Ded App.','emp','bus_alw')}{flag('Over time  Allow','emp','ot_alw')}</div>
-     <div className="ee-cols">{eSel('Salary Mode','sal_mode',SAL_MODE)}{eSel('Payment Mode','pay_mode',PAY_MODE)}{lookup('Bank Name','bank_code','tbbank','bankName')}{text('Account No.','accountNo')}{text('Bank Branch','bankBranch')}{text('IFSC','ifsc')}{eText('C.I.D.','emp','cid_no')}</div>
+     <div className="ee-cols">{eSel('Salary Type *','sal_mode',SAL_TYPE_OPTIONS)}{eSel('Payment Mode','pay_mode',PAY_MODE)}{lookup('Bank Name','bank_code','tbbank','bankName')}{text('Account No.','accountNo')}{text('Bank Branch','bankBranch')}{text('IFSC','ifsc')}{eText('C.I.D.','emp','cid_no')}</div>
      <div className="ee-cols ee-flags">{flag('LWF Cut','emp','lwf_app')}{flag('Late Ded.','emp','late_app')}{flag('P.Tax','emp','ptax_app')}{flag('Bonus Allow','emp','bonus_alw')}{flag('Bonus Exg.','emp','ex_gratia')}{eText('Bonus %','emp','bonus_per','number')}</div></div></>}
 
    {tab==='pfesi'&&<><div className="ee-prof"><div className="ee-cols"><h3 className="ee-grid-title">PF</h3>{flag('PF Applicable','emp','pf_alw')}{flag('PF (2)','emp','pf1_alw')}{eText('PF No. / UAN','emp','pf_no')}{eText('Old PF No.','emp','old_pfno')}{eText('EPF Nominee','emp','epf_nomm')}{eText('Nominee Address','emp','epf_nommadd')}{eText('PF Bank A/c No.','emp','pf_bank_no')}{eText('PF Bank IFSC','emp','pfb_ifsc')}</div>
@@ -174,7 +188,7 @@ export function EmployeeEntry({dataset,employees,companyName,onChange}:{dataset:
     <p className="ee-note">This tab was not opened in the video; its fields are the other details kept in the original employee master.</p></>}
   </fieldset>
   {error&&<ErrorMessage message={error}/>}
-  <div className="ee-toolbar"><Button variant="outline" disabled={editing||busy||!rights.add} title={noRight(rights.add,'Add')} onClick={startNew}><FilePlus2 size={16}/>New</Button><Button variant="outline" disabled={editing||busy||!rights.edit||!selected} title={noRight(rights.edit,'Edit')} onClick={modify}><Pencil size={16}/>Modify</Button><Button disabled={!editing||busy||uploading} onClick={save}><Save size={16}/>{busy?'Saving…':'Save'}</Button><Button variant="outline" disabled={!editing||busy} onClick={cancel}><Ban size={16}/>Cancel</Button><Button variant="outline" disabled={editing||busy||!rights.delete||!selected} title={noRight(rights.delete,'Delete')} onClick={()=>setRemoving(true)}><Trash2 size={16}/>Delete</Button><Button variant="ghost" disabled={editing||busy} onClick={back}><X size={16}/>Close</Button><span className="ee-spacer"/><Button variant="outline" disabled={editing} onClick={back}><ArrowLeft size={16}/>Return to Gird</Button></div></>}
+  <div className="ee-toolbar"><Button variant="outline" disabled={compliance||editing||busy||!rights.add} title={noRight(rights.add,'Add')} onClick={startNew}><FilePlus2 size={16}/>New</Button><Button variant="outline" disabled={compliance||editing||busy||!rights.edit||!selected} title={noRight(rights.edit,'Edit')} onClick={modify}><Pencil size={16}/>Modify</Button><Button disabled={!editing||busy||uploading} onClick={save}><Save size={16}/>{busy?'Saving…':'Save'}</Button><Button variant="outline" disabled={!editing||busy} onClick={cancel}><Ban size={16}/>Cancel</Button><Button variant="outline" disabled={compliance||editing||busy||!rights.delete||!selected} title={noRight(rights.delete,'Delete')} onClick={()=>setRemoving(true)}><Trash2 size={16}/>Delete</Button><Button variant="ghost" disabled={editing||busy} onClick={back}><X size={16}/>Close</Button><span className="ee-spacer"/><Button variant="outline" disabled={editing} onClick={back}><ArrowLeft size={16}/>Return to Gird</Button></div></>}
   <ConfirmDelete open={removing} name={selected?.name||'employee'} busy={busy} onClose={()=>setRemoving(false)} onConfirm={remove}/>
  </div>;
 }

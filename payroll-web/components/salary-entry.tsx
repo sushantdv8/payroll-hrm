@@ -16,6 +16,8 @@ import {MasterEntry} from './master-entry';
 import {SalaryRulesPanel} from './salary-calc';
 import {SalaryForm} from './salary-prep';
 import './master-entry.css';
+import {SmartMonth} from './smart-date';
+import {defaultMonth} from '@/lib/smart-dates';
 
 const money=new Intl.NumberFormat('en-IN',{maximumFractionDigits:2});
 function post(body:object){return requestJson<{record?:SalarySnapshot;deleted?:number}>('/api/salaries',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});}
@@ -32,11 +34,11 @@ export function SalaryPreparation({dataset,employees,title,month,setMonth,onDirt
 }
 
 export function SalaryDeletion({dataset,employees,title}:{dataset:string;employees:Employee[];title:string}){
- const client=useQueryClient();const [month,setMonth]=useState('2026-08');const [busy,setBusy]=useState(false);const [confirm,setConfirm]=useState(false);const [error,setError]=useState('');
+ const client=useQueryClient();const [month,setMonth]=useState(()=>defaultMonth(dataset));const [busy,setBusy]=useState(false);const [confirm,setConfirm]=useState(false);const [error,setError]=useState('');
  const query=useSalaries(dataset,month);const names=useMemo(()=>new Map(employees.map(e=>[e.id,e])),[employees]);
  const manual=(query.data?.salaries||[]).filter(s=>s.sourceDataset===MANUAL_SALARY);const imported=(query.data?.salaries.length||0)-manual.length;
  async function removeAll(){setBusy(true);setError('');try{const r=await post({action:'salary-delete-month',dataset,month});await client.invalidateQueries({queryKey:['backup','salaries',dataset,month]});setConfirm(false);toast.success(`${r.deleted||0} salary records deleted`);}catch(e){setError((e as Error).message);setConfirm(false);}finally{setBusy(false);}}
- return <><div className="page-heading"><div><p className="eyebrow">TRANSACTION</p><h1>{title}</h1><p>Delete salary entered in this application for a month so it can be prepared again. Imported salary history is kept.</p></div><label className="month-control">Month<Input type="month" aria-label="Salary deletion month" value={month} onChange={e=>{if(/^\d{4}-(0[1-9]|1[0-2])$/.test(e.target.value))setMonth(e.target.value);}}/></label></div>
+ return <><div className="page-heading"><div><p className="eyebrow">TRANSACTION</p><h1>{title}</h1><p>Delete salary entered in this application for a month so it can be prepared again. Imported salary history is kept.</p></div><label className="month-control">Month<SmartMonth dataset={dataset} aria-label="Salary deletion month" value={month} onChange={v=>{if(/^\d{4}-(0[1-9]|1[0-2])$/.test(v))setMonth(v);}}/></label></div>
   <section className="panel"><div className="panel-toolbar"><div><h2>{formatMonth(month)}</h2><p className="subtle">{manual.length} entered here · {imported} imported (kept)</p></div><Button variant="outline" disabled={!manual.length||busy} onClick={()=>setConfirm(true)}><Trash2 size={16}/>Delete entered salary</Button></div>
    {query.error&&<ErrorMessage message={query.error.message} retry={()=>query.refetch()}/>}{error&&<ErrorMessage message={error}/>}
    {manual.length?<div className="table-scroll"><Table><TableHeader><TableRow><TableHead>Paycode</TableHead><TableHead>Employee</TableHead><TableHead className="salary-number">Payable days</TableHead><TableHead className="salary-number">Net (₹)</TableHead></TableRow></TableHeader><TableBody>{manual.map(s=>{const e=names.get(s.employeeId);return <TableRow key={s.employeeId}><TableCell>{e?.paycode||'—'}</TableCell><TableCell>{e?.name||'Employee'}</TableCell><TableCell className="salary-number">{s.payableDays??'—'}</TableCell><TableCell className="salary-number">{s.net==null?'—':money.format(s.net)}</TableCell></TableRow>;})}</TableBody></Table></div>:<p className="section-help">{query.isPending?'Loading…':'No salary was entered in this application for this month.'}</p>}</section>

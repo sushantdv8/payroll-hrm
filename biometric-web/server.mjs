@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import { ZKClient } from './lib/zk.mjs';
 import { openStore } from './lib/store.mjs';
 
@@ -24,8 +25,34 @@ const PUBLIC = path.join(ROOT, 'public');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const store = openStore(path.join(DATA_DIR, 'biometric.sqlite'));
 
-// The three machines from the Attendance Management program's machine list.
-if (!store.getSetting('seeded')) {
+// The machines of an office come in a file, so nobody has to type them (or ask for a code change) when a PC is set up or a machine is added:
+//   devices.json in the data folder (or next to this program, where a setup made for the office puts it): [{"name":"U2-1","ip":"192.168.1.80","port":4370,"commKey":0}, ...]
+// Machines of the file that are not in the list yet (same address and port) are added when the file is new or changed; one that was deleted in the app stays deleted until then.
+// Without any file the first start gets the three machines of the Attendance Management program (KE1, KE2, b4).
+function readDevicesFile(file) {
+  let list;
+  try { list = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, '')); } catch { return null; }   // Notepad / PowerShell may write a BOM
+  if (!Array.isArray(list)) return null;
+  const out = [];
+  for (const d of list) {
+    if (!d || typeof d !== 'object') continue;
+    const ip = String(d.ip || '').trim(), name = String(d.name || ip).trim().slice(0, 40), port = Number(d.port) || 4370;
+    if (!/^[A-Za-z0-9.-]{1,60}$/.test(ip) || !name || !Number.isInteger(port) || port < 1 || port > 65535) continue;
+    out.push({ name, ip, port, protocol: ['auto', 'tcp', 'udp'].includes(d.protocol) ? d.protocol : 'auto', commKey: Math.max(0, Math.min(999999, Math.trunc(Number(d.commKey) || 0))), machineNo: Math.max(1, Math.trunc(Number(d.machineNo) || 1)) });
+  }
+  return out;
+}
+const devicesFile = [path.join(DATA_DIR, 'devices.json'), path.join(ROOT, 'devices.json')].find((f) => fs.existsSync(f));
+const fileDevices = devicesFile ? readDevicesFile(devicesFile) : null;
+if (fileDevices) {
+  const sig = createHash('sha256').update(JSON.stringify(fileDevices)).digest('hex');
+  if (store.getSetting('devicesFileSig') !== sig) {
+    const have = new Set(store.listDevices().map((d) => d.ip + ':' + d.port));
+    for (const d of fileDevices) if (!have.has(d.ip + ':' + d.port)) { store.addDevice(d); have.add(d.ip + ':' + d.port); }
+    store.setSetting('devicesFileSig', sig);
+  }
+  store.setSetting('seeded', true);
+} else if (!store.getSetting('seeded')) {
   for (const [name, ip] of [['KE1', '192.168.11.180'], ['KE2', '192.168.11.183'], ['b4', '192.168.11.184']]) {
     store.addDevice({ name, ip, port: 4370, protocol: 'auto', commKey: 0, machineNo: 1 });
   }
@@ -132,6 +159,36 @@ async function downloadAll(kind) {
   }));
 }
 
+// Inactive-user cleanup: removes the given machine user IDs (card numbers; leading zeros are ignored) from EVERY machine. An administrator user of a machine is never removed.
+// Answers, per machine, who was removed (with what the machine held, for the record) and which IDs it did not have.
+const bareId = (v) => String(v).trim().toLowerCase().replace(/^0+(?=.)/, '');
+async function removeUsers(ids) {
+  const wanted = new Map(ids.map((i) => [bareId(i), String(i)]));
+  const out = [];
+  for (const d of store.listDevices()) {
+    if (busy.has(d.id)) { out.push({ machine: d.name, error: 'The machine is busy; tried again at the next round' }); continue; }
+    try {
+      const r = await withMachine(d.id, 'cleanup', async (zk) => {
+        const users = await zk.getUsers(), removed = [], kept = [], found = new Set();
+        for (const u of users) {
+          const k = bareId(u.userId);
+          if (!wanted.has(k)) continue;
+          found.add(k);
+          const record = { userId: u.userId, uid: u.uid, name: u.name, card: u.card, privilege: u.privilege, group: u.group };
+          if (u.privilege === 14) { kept.push(record); continue; }
+          await zk.deleteUser(u.uid);
+          removed.push(record);
+        }
+        return { removed, kept, notFound: [...wanted.keys()].filter((k) => !found.has(k)) };
+      });
+      writeLog(`${d.name} cleanup: removed ${r.removed.map((u) => `${u.userId} ${u.name}`).join(', ') || 'nobody'}${r.kept.length ? `; kept administrator ${r.kept.map((u) => u.userId).join(', ')}` : ''}`);
+      out.push({ machine: d.name, removed: r.removed, kept: r.kept, notFound: r.notFound });
+    } catch (err) {
+      out.push({ machine: d.name, error: err.message });
+    }
+  }
+  return out;
+}
 // Optional automatic download every N minutes while the app is running.
 let lastAuto = Date.now();
 setInterval(() => {
@@ -262,6 +319,12 @@ async function api(req, res, url) {
     }
     if (method === 'POST' && parts[2] === 'test') return send(res, 200, await testMachine(id));
     if (method === 'POST' && parts[2] === 'download') return send(res, 200, await downloadMachine(id));
+  }
+  if (method === 'POST' && parts[0] === 'remove-users') {
+    const body = await readBody(req);
+    const ids = Array.isArray(body.ids) ? body.ids.map((v) => String(v).trim()).filter((v) => /^[A-Za-z0-9_.-]{1,24}$/.test(v)).slice(0, 100) : [];
+    if (!ids.length) throw httpError(400, 'No user IDs given');
+    return send(res, 200, { results: await removeUsers(ids) });
   }
   if (method === 'POST' && parts[0] === 'download-all') return send(res, 200, { results: await downloadAll('download') });
   if (method === 'PUT' && parts[0] === 'settings') {

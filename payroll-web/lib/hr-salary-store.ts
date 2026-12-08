@@ -1,7 +1,7 @@
 import {salarySnapshotSchema,MANUAL_SALARY,type SalarySnapshot} from './backup';
 import {db,RequestError} from './server-store';
 import {hrEmployee,hrIdentity,assertHr,hrRows,hrSettings,guardedWrite,auditStatement} from './hr-store';
-import {loanOutstanding,loanPrincipal} from './hr-loan';
+import {loanPrincipal,loanInstallment} from './hr-loan';
 export async function saveSalary(owner:string,input:unknown){
  const value=salarySnapshotSchema.parse(input),actor=await hrIdentity(owner),e=await hrEmployee(owner,value.employeeId,actor);
  const stored=await db().prepare('SELECT id,data FROM salary_snapshots WHERE owner=? AND employee_id=? AND month=?').bind(owner,e.id,value.month).first<{id:string;data:string}>();const previous=stored?JSON.parse(stored.data) as SalarySnapshot:null;
@@ -13,7 +13,7 @@ export async function saveSalary(owner:string,input:unknown){
  const all=await hrRows(owner,e.dataset),configuration=await hrSettings(owner,e.dataset),settings=configuration.settings;
  if(all.some(r=>r.module==='exit'&&r.employeeId===e.id&&r.status==='settled'&&String(r.data.lastWorkingDate).slice(0,7)===value.month))throw new RequestError('Final settlement is recorded. Last-month salary is locked.',409);
  const attendance=await db().prepare('SELECT revision FROM attendance WHERE owner=? AND employee_id=? AND month=?').bind(owner,e.id,value.month).first<{revision:number}>();if(settings.requireAttendanceApproval&&!all.some(r=>r.module==='attendance-approval'&&r.employeeId===e.id&&r.data.month===value.month&&r.status==='approved'&&r.data.attendanceRevision===attendance?.revision))throw new RequestError('Approve attendance before preparing salary.');
- const recoveries=all.filter(r=>r.module==='loan'&&r.employeeId===e.id&&r.status==='approved'&&String(r.data.startMonth)<=value.month).map(r=>({id:r.id,head:r.data.kind==='Advance'?'ADVANCE':'LOAN',amount:Math.min(Number(r.data.emi||0),loanOutstanding(r,all,value.month))})).filter(r=>r.amount>0);
+ const recoveries=all.filter(r=>r.module==='loan'&&r.employeeId===e.id&&r.status==='approved'&&String(r.data.startMonth)<=value.month).map(r=>({id:r.id,head:r.data.kind==='Advance'?'ADVANCE':'LOAN',amount:loanInstallment(r,all,value.month)})).filter(r=>r.amount>0);
  for(const h of ['LOAN','ADVANCE']){const list=recoveries.filter(r=>r.head===h);if(!list.length&&!all.some(r=>r.module==='loan'&&r.employeeId===e.id&&(r.data.kind==='Advance'?'ADVANCE':'LOAN')===h))continue;const amount=Math.round(list.reduce((s,r)=>s+r.amount,0)*100)/100;const existing=value.deductions.find(d=>d.label.toUpperCase()===h);if(existing)existing.amount=amount;else if(amount)value.deductions.push({label:h,amount});}
  const expenses=all.filter(r=>r.module==='expenses'&&r.employeeId===e.id&&r.data.month===value.month&&r.data.method==='Payroll'&&['approved','paid'].includes(r.status));if(expenses.length){const amount=expenses.reduce((s,r)=>s+Number(r.data.amount||0),0),existing=value.earnings.find(h=>h.label==='REIMBURSEMENT');if(existing)existing.amount=amount;else value.earnings.push({label:'REIMBURSEMENT',amount});}
  const gross=Math.round(value.earnings.reduce((s,h)=>s+(h.amount||0),0)*100)/100,totalDeductions=Math.round(value.deductions.reduce((s,h)=>s+(h.amount||0),0)*100)/100;

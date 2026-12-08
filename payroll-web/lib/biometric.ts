@@ -1,3 +1,4 @@
+import {activeRules} from './rules';
 import {alternatingPunches,type Punch} from './multi-punch';
 import type {Employee} from './payroll';
 
@@ -11,12 +12,10 @@ export type BioConfig={url:string;devices:number[]};
 // Machine user ID -> employee id ('-' = not an employee, never matched).
 export type BioMap=Record<string,string>;
 export type BioHistoryEntry={at:string;month:string;from:number;to:number;employees:number;days:number;unmatched:number;calculated:boolean};
-// link: on a server that has no Biometric Attendance app of its own the app is reached through the office link (a Server Link on the office computer calls the server);
-// the settings then carry its state and the address is not used.
+// link: on a hosted server (no Biometric Attendance app next to it) the office computer pushes the punches (Punch Sync); the settings then carry the state of that\n// push and the address is not used.
 export type BioLinkTurnedAway={secondsAgo:number;ip:string;agent:string;keyLength:number};   // a call of the link whose key was refused (after the last good call)
 export type BioLinkState={enabled:boolean;online:boolean;lastSeen:number|null;secondsAgo:number|null;agent:string;waiting?:number;turnedAway?:BioLinkTurnedAway|null};   // secondsAgo is counted on the server: the clock of the browser is not trusted
 export type BioSettings={config:BioConfig;map:BioMap;history:BioHistoryEntry[];revisions:{config:number;map:number};link?:BioLinkState};
-export const RELAY_URL='http://relay.local';
 export type BioDevice={id:number;name:string;ip:string;port:number;status:string;message:string|null;syncedAt:string|null;checkedAt:string|null;storedLogs:number;lastPunch:string|null;storedUsers:number;busy:string|null;sameNetwork:boolean};
 export type BioState={devices:BioDevice[];autoMinutes:number;totals:{logs:number;people:number;first:string|null;last:string|null}};
 // Machine users seen in the punches of the last two months (the app's own user list is too slow to read on a big database).
@@ -86,18 +85,20 @@ export function rawPunchDays(employees:Employee[],map:BioMap,data:BioPunches,fro
 // A lone punch is the in time while the lunch has not started and the out time after it (the original's one-punch days: in times up to 12:55, out times from the afternoon).
 // Returns duty date -> {in,out,n}; dates outside the range asked for are dropped by the caller.
 type ShiftTimes={start:number;end:number;lunch?:number;halfPresent?:number};
-const EARLY=240,AFTER_NIGHT=240;
+// Fallbacks for the 'Before Punch' minutes and the minutes after a night shift's end: Company HR & Payroll Rules > Which duty day a punch belongs to (lib/rules.ts).
 const dayMinutes=(t:string)=>Date.UTC(+t.slice(0,4),+t.slice(5,7)-1,+t.slice(8,10))/60000+(+t.slice(11,13))*60+(+t.slice(14,16));
 const dateOf=(m:number)=>new Date(m*60000).toISOString().slice(0,10);
 const midnight=(date:string)=>Date.UTC(+date.slice(0,4),+date.slice(5,7)-1,+date.slice(8,10))/60000;
 const hm=(m:number)=>{const x=((m%1440)+1440)%1440;return String(Math.floor(x/60)).padStart(2,'0')+':'+String(x%60).padStart(2,'0');};
-export function dutyDays(times:string[],shiftFor:(date:string)=>ShiftTimes):Map<string,{in:string;out:string;n:number;punches:Punch[]}>{
+// manualTimes: 'YYYY-MM-DD HH:MM' of punches entered by hand (HR > Miss Punch); they take part like any punch and come out with manual:true.
+export function dutyDays(times:string[],shiftFor:(date:string)=>ShiftTimes,manualTimes?:ReadonlySet<string>):Map<string,{in:string;out:string;n:number;punches:Punch[]}>{
+ const manualMinutes=new Set([...(manualTimes||[])].map(dayMinutes));
  const list=[...new Set(times)].map(dayMinutes).sort((a,b)=>a-b);const groups=new Map<string,{first:number;last:number;n:number;all:number[]}>();
  for(const m of list){const today=dateOf(m),yesterday=dateOf(m-1440),tod=((m%1440)+1440)%1440;const cur=shiftFor(today),prev=shiftFor(yesterday);
-  const before=cur.halfPresent??EARLY;const afterNight=prev.end<=prev.start&&tod<prev.end+AFTER_NIGHT;const beforeStart=cur.start>=before&&tod<cur.start-before;
+  const duty=activeRules().duty,before=cur.halfPresent??duty.early;const afterNight=prev.end<=prev.start&&tod<prev.end+duty.afterNight;const beforeStart=cur.start>=before&&tod<cur.start-before;
   const date=afterNight||beforeStart?yesterday:today;const g=groups.get(date);if(g){g.last=m;g.n++;g.all.push(m);}else groups.set(date,{first:m,last:m,n:1,all:[m]});}
  const out=new Map<string,{in:string;out:string;n:number;punches:Punch[]}>();
  for(const [date,g] of groups){const s=shiftFor(date);const lunchStart=s.start+Math.floor((s.end-s.start-(s.lunch||0))/2);const lateLone=g.n===1&&s.end>s.start&&g.first-midnight(date)>=lunchStart;
-  out.set(date,{in:lateLone?'':hm(g.first),out:g.n>1||lateLone?hm(g.last):'',n:g.n,punches:alternatingPunches(g.all.map(hm))});}
+  out.set(date,{in:lateLone?'':hm(g.first),out:g.n>1||lateLone?hm(g.last):'',n:g.n,punches:alternatingPunches(g.all.map(hm)).map((p,i)=>manualMinutes.has(g.all[i])?{...p,manual:true}:p)});}
  return out;
 }

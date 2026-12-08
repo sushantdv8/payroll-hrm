@@ -43,14 +43,16 @@ const GATE={id:LOGIN_ID_HASH};
 const sessions=new Map();let failures=0,lockedUntil=0;
 const windows=new Map(); // port -> {server, session}
 const cookieOf=(req,name)=>{const m=new RegExp('(?:^|;\\s*)'+name+'=([0-9a-f]{48})(?:;|$)').exec(req.headers.cookie||'');return m?m[1]:'';};
-const loginPage=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Payroll Workspace</title>
+// PAYROLL_BRAND: the name shown on the sign-in page (another company installation, e.g. "Rachi Payroll Workspace").
+const BRAND=(process.env.PAYROLL_BRAND||'Payroll Workspace').replace(/[<>&"]/g,'').slice(0,60);
+const loginPage=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${BRAND}</title>
 <style>*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#eef2f6;font-family:Segoe UI,Tahoma,sans-serif;color:#10202f}
 .card{width:min(380px,92vw);background:#fff;border:1px solid #cfd8e1;border-radius:10px;box-shadow:0 10px 30px rgba(16,32,47,.12);padding:26px 26px 22px}
 h1{margin:0 0 4px;font-size:1.25rem}p.sub{margin:0 0 18px;color:#5a6b7b;font-size:.88rem}label{display:block;font-size:.82rem;font-weight:700;margin:12px 0 5px}
 input,select{width:100%;padding:9px 10px;border:1px solid #9aa9b8;border-radius:6px;font-size:1rem;font-family:inherit;background:#fff}input:focus,select:focus{outline:2px solid #0a64d6;border-color:#0a64d6}
 button{margin-top:16px;width:100%;padding:10px;border:0;border-radius:6px;background:#0a64d6;color:#fff;font-size:1rem;font-weight:700;cursor:pointer}button:disabled{opacity:.6;cursor:default}
 #pwbox{display:none}#msg{min-height:1.2em;margin:10px 0 0;color:#a40000;font-size:.86rem;font-weight:600}.hint{margin:12px 0 0;color:#5a6b7b;font-size:.78rem}</style></head><body>
-<form class="card" id="f" autocomplete="off"><h1>Payroll Workspace</h1><p class="sub">Sign in to continue</p>
+<form class="card" id="f" autocomplete="off"><h1>${BRAND}</h1><p class="sub">Sign in to continue</p>
 <label for="se">Session</label><select id="se"></select>
 <label for="co">Company</label><select id="co"></select><label for="id">Login ID</label><input id="id" name="login-id" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" autofocus>
 <div id="pwbox"><label for="pw">Password</label><input id="pw" name="login-pw" type="password" autocomplete="off"><button id="go" type="submit">Open</button></div>
@@ -112,7 +114,7 @@ const env={...process.env,CLOUDFLARE_CF_FETCH_ENABLED:'false',WRANGLER_SEND_METR
  WRANGLER_LOG_PATH:path.join(dataRoot,'logs'),WRANGLER_REGISTRY_PATH:path.join(dataRoot,'registry'),MINIFLARE_REGISTRY_PATH:path.join(dataRoot,'mf-registry'),
  XDG_CONFIG_HOME:path.join(dataRoot,'config'),WRANGLER_HIDE_BANNER:'true',CI:'true',NO_COLOR:'1'};
 say(`Starting Payroll Workspace (data: ${stateDir}) ...`);
-function startBackend(port,state){const child=spawn(process.execPath,[path.join(appDir,'node_modules','wrangler','bin','wrangler.js'),'dev','--config',path.join(appDir,'dist','server','wrangler.json'),'--local','--persist-to',state,'--ip','127.0.0.1','--port',String(port),'--inspector-port','0','--show-interactive-dev-session=false','--log-level','warn','--var','PAYROLL_INTERNAL_KEY:'+INTERNAL_KEY],{cwd:appDir,env,windowsHide:true,stdio:['ignore','pipe','pipe']});child.stdout.pipe(log,{end:false});child.stderr.pipe(log,{end:false});return child;}
+function startBackend(port,state){const child=spawn(process.execPath,[path.join(appDir,'node_modules','wrangler','bin','wrangler.js'),'dev','--config',path.join(appDir,'dist','server','wrangler.json'),'--local','--persist-to',state,'--ip','127.0.0.1','--port',String(port),'--inspector-port','0','--show-interactive-dev-session=false','--log-level','warn','--var','PAYROLL_INTERNAL_KEY:'+INTERNAL_KEY,...(process.env.PAYROLL_NO_MEMBERSHIP==='1'?['--var','PAYROLL_NO_MEMBERSHIP:1']:[])],{cwd:appDir,env,windowsHide:true,stdio:['ignore','pipe','pipe']});child.stdout.pipe(log,{end:false});child.stderr.pipe(log,{end:false});return child;}
 const server=startBackend(inner,stateDir),editableServer=startBackend(editableInner,editableStateDir);
 let stopping=false;let biometric=null;
 function stop(code=0){if(stopping)return;stopping=true;say('Stopping Payroll Workspace ...');for(const child of [server,editableServer,biometric])if(child)try{execFile('taskkill',['/PID',String(child.pid),'/T','/F'],{windowsHide:true});}catch{}setTimeout(()=>process.exit(code),4000);}

@@ -11,17 +11,19 @@ import {Input} from '@/components/ui/input';
 import {Table,TableBody,TableCell,TableHead,TableHeader,TableRow} from '@/components/ui/table';
 import {Picker} from './payroll-controls';
 import {SourceTables} from './source-table';
+import {fyEnd,fyStart} from '@/lib/smart-dates';
+import {DateRangePicker} from './date-range-picker';
 
 const numberFormat=new Intl.NumberFormat('en-IN');
 const showDate=(value:string)=>value?value.split('-').reverse().join('/'):'—';
 
 export function JoinResignReport({employees,title}:{employees:Employee[];title:string}){
- const [kind,setKind]=useState('both');const [from,setFrom]=useState('2026-04-01');const [to,setTo]=useState('2027-03-31');
+ const [kind,setKind]=useState('both');const [from,setFrom]=useState(()=>fyStart());const [to,setTo]=useState(()=>fyEnd());
  const rows=useMemo(()=>employees.flatMap(e=>{const out:{e:Employee;event:'Joined'|'Resigned';date:string}[]=[];if(kind!=='resign'&&e.doj&&e.doj>=from&&e.doj<=to)out.push({e,event:'Joined',date:e.doj});if(kind!=='join'&&e.resignDate&&e.resignDate>=from&&e.resignDate<=to)out.push({e,event:'Resigned',date:e.resignDate});return out;}).sort((a,b)=>a.date.localeCompare(b.date)||a.e.paycode.localeCompare(b.e.paycode)),[employees,kind,from,to]);
  const joined=rows.filter(r=>r.event==='Joined').length;
  async function download(){await exportExcel('join_resign.xlsx',[{name:'Join and Resign',rows:[['Event','Date','Paycode','Card no.','Name','Father / Husband','Department','Designation','Location'],...rows.map(r=>[r.event,showDate(r.date),r.e.paycode,r.e.cardNo,r.e.name,r.e.fatherName,r.e.department,r.e.designation,r.e.location])]}]);toast.success('Excel file created');}
  return <><div className="page-heading"><div><p className="eyebrow">REPORT</p><h1>{title}</h1><p>Employees who joined or resigned in the selected period.</p></div><Button variant="outline" disabled={!rows.length} onClick={download}><Download size={16}/>Excel export</Button></div>
-  <section className="panel"><div className="leave-toolbar"><label>Show<Picker label="Join or resign" value={kind} onChange={setKind} options={[{value:'both',label:'Join and resign'},{value:'join',label:'Joined only'},{value:'resign',label:'Resigned only'}]}/></label><label>From<Input type="date" value={from} onChange={e=>setFrom(e.target.value)}/></label><label>To<Input type="date" value={to} onChange={e=>setTo(e.target.value)}/></label></div>
+  <section className="panel"><div className="leave-toolbar"><label>Show<Picker label="Join or resign" value={kind} onChange={setKind} options={[{value:'both',label:'Join and resign'},{value:'join',label:'Joined only'},{value:'resign',label:'Resigned only'}]}/></label><label>Period<DateRangePicker from={from} to={to} onChange={(a,b)=>{setFrom(a);setTo(b);}}/></label></div>
   <div className="inline-note">{joined} joined · {rows.length-joined} resigned</div>
   {rows.length?<div className="table-scroll"><Table><TableHeader><TableRow>{['Event','Date','Paycode','Name','Father / Husband','Department','Designation','Location'].map(h=><TableHead key={h}>{h}</TableHead>)}</TableRow></TableHeader><TableBody>{rows.map((r,i)=><TableRow key={i}><TableCell><strong>{r.event}</strong></TableCell><TableCell className="nowrap">{showDate(r.date)}</TableCell><TableCell>{r.e.paycode}</TableCell><TableCell>{r.e.name}</TableCell><TableCell>{r.e.fatherName||'—'}</TableCell><TableCell>{r.e.department||'—'}</TableCell><TableCell>{r.e.designation||'—'}</TableCell><TableCell>{r.e.location||'—'}</TableCell></TableRow>)}</TableBody></Table></div>:<p className="section-help">No employees joined or resigned in this period.</p>}</section></>;
 }

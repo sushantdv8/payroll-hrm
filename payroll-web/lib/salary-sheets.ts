@@ -1,4 +1,5 @@
 import configs from './salary-sheet-templates.json';
+import {rachiSalarySheetTemplates} from './rachi-salary-sheet-templates';
 import footerConfig from './salary-sheet-footer.json';
 import {monthDays} from './payroll';
 import type {XlCell} from './client-api';
@@ -6,7 +7,10 @@ import type {XlCell} from './client-api';
 export type SheetCell=string|number|null;
 export type SheetColumn={key:string;label:string;numeric:boolean;date:boolean;formula:string|null};
 export type SheetTemplate={id:string;group:string;name:string;sheetName:string;title:string;sampleMonth:string;sampleFile:string;headerRow:number;columns:SheetColumn[];persistent:string[];required:string[];dayColumn:string;rateColumn:string;netColumn:string;links:Record<string,string[]>};
-export const sheetTemplates=configs as SheetTemplate[];
+export const normalSheetTemplates=configs as SheetTemplate[];
+export {rachiSalarySheetTemplates};
+export const sheetTemplates=normalSheetTemplates;
+export const allSheetTemplates=[...normalSheetTemplates,...rachiSalarySheetTemplates];
 export type InputRow={card:string;values:Record<string,SheetCell>;formulas?:Record<string,string>;overrides?:Record<string,number>;note?:string;sourceRow?:number};
 export type SheetRules={divisor:'calendar'|'30'|'26';pfPct:number;esiPct:number;employerEsiPct:number;ctcPct:number;claimEmployerCap:number;claimOtherCap:number;claimPriorityCap:number;comparisonMonth:string;summaryHeadcount?:number};
 export type SheetDocument={templateId:string;month:string;revision:number;rows:InputRow[];rules:SheetRules;formulaEdits?:Record<string,string>;sourceFile?:string;footerValues?:Record<string,SheetCell>;generation?:{scope:string}};
@@ -21,11 +25,11 @@ const n=(v:SheetCell|undefined)=>v==null||v===''?0:typeof v==='number'?v:Number(
 // A small Excel expression parser. It accepts cell columns and arithmetic, never JavaScript or external links.
 export function calculateExpression(expression:string,read:(key:string)=>number):number {
  const source=expression.replace(/^=/,'').replace(/\$/g,'').replace(/([A-Z]+)\d+\b/g,'$1');
- const tokens=source.match(/\d+(?:\.\d*)?(?:[eE][+-]?\d+)?|\.\d+|[A-Z_][A-Z_0-9.]*|[+\-*/(),%:]/g)||[];
+ const tokens=source.match(/\d+(?:\.\d*)?(?:[eE][+-]?\d+)?|\.\d+|[A-Z_][A-Z_0-9.]*|<=|>=|<>|[+\-*/(),%:=<>]/g)||[];
  if(tokens.join('')!==source.replace(/\s/g,''))throw new Error('Use column letters, numbers, + - * / and Excel rounding functions.');
  let i=0;
  const take=(x:string)=>{if(tokens[i]!==x)throw new Error('Invalid calculation.');i++;};
- const expr=():number=>{let x=term();while(tokens[i]==='+'||tokens[i]==='-'){const op=tokens[i++],y=term();x=op==='+'?x+y:x-y;}return x;};
+ const expr=():number=>{let x=term();while(tokens[i]==='+'||tokens[i]==='-'){const op=tokens[i++],y=term();x=op==='+'?x+y:x-y;}while(['=','<>','<','<=','>','>='].includes(tokens[i])){const op=tokens[i++],y=term();x=op==='='?Number(x===y):op==='<>'?Number(x!==y):op==='<'?Number(x<y):op==='<='?Number(x<=y):op==='>'?Number(x>y):Number(x>=y);}return x;};
  const term=():number=>{let x=factor();while(tokens[i]==='*'||tokens[i]==='/'){const op=tokens[i++],y=factor();if(op==='/'&&y===0)throw new Error('Division by zero.');x=op==='*'?x*y:x/y;}return x;};
  const factor=():number=>{
   if(tokens[i]==='+'){i++;return factor();}if(tokens[i]==='-'){i++;return -factor();}
@@ -35,7 +39,8 @@ export function calculateExpression(expression:string,read:(key:string)=>number)
   else if(/^[A-Z_]/.test(token||'')){
    if(tokens[i]==='('){i++;const args:number[]=[];
     if(tokens[i]!==')')do{args.push(expr());if(tokens[i]!==',')break;i++;}while(i<tokens.length);take(')');
-    if(token==='ROUND'&&args.length===2)x=excelRound(args[0],args[1]);
+    if(token==='IF'&&args.length===3)x=args[0]!==0?args[1]:args[2];
+    else if(token==='ROUND'&&args.length===2)x=excelRound(args[0],args[1]);
     else if(token==='ROUNDUP'&&args.length===2){const k=10**args[1];x=Math.sign(args[0])*Math.ceil(Math.abs(args[0])*k-1e-9)/k;}
     else if(token==='MROUND'&&args.length===2){if(args[1]===0)x=0;else if(args[0]*args[1]<0)throw new Error('MROUND requires amounts with the same sign.');else x=excelRound(args[0]/args[1])*args[1];}
     else if(['SUM','MIN','MINA','MAX','ABS'].includes(token)&&args.length)x=token==='SUM'?args.reduce((s,v)=>s+v,0):token==='MAX'?Math.max(...args):token==='ABS'?Math.abs(args[0]):Math.min(...args);
@@ -56,7 +61,7 @@ export function effectiveFormula(template:SheetTemplate,doc:SheetDocument,row:In
 export function computeSheet(template:SheetTemplate,doc:SheetDocument,documents:Record<string,SheetDocument>={},stack=new Set<string>()):CalculatedSheetRow[] {
  const docKey=template.id+'|'+doc.month;if(stack.has(docKey))throw new Error('Circular sheet link.');const path=new Set(stack).add(docKey);
  const linked=new Map<string,Map<string,CalculatedSheetRow>>();
- for(const [id] of Object.values(template.links)){const t=sheetTemplates.find(t=>t.id===id),d=documents[id];if(t&&d&&!linked.has(id))linked.set(id,new Map(computeSheet(t,d,documents,path).map(r=>[r.input.card,r])));}
+ for(const [id] of Object.values(template.links)){const t=allSheetTemplates.find(t=>t.id===id),d=documents[id];if(t&&d&&!linked.has(id))linked.set(id,new Map(computeSheet(t,d,documents,path).map(r=>[r.input.card,r])));}
  return doc.rows.map(row=>{
   const values={...row.values};const errors:string[]=[],manual:string[]=[];const visiting=new Set<string>(),done=new Set<string>();
   const rules={...defaultSheetRules(template,doc.month),...doc.rules};const days=rules.divisor==='calendar'?monthDays(doc.month):Number(rules.divisor);
@@ -88,6 +93,7 @@ export function computeSheet(template:SheetTemplate,doc:SheetDocument,documents:
 
 export function sheetTitle(template:SheetTemplate,month:string) {
  const [y,m]=month.split('-').map(Number),long=new Date(Date.UTC(y,m-1,1)).toLocaleString('en-US',{month:'long',timeZone:'UTC'}).toUpperCase();
+ if(template.group==='rachi')return `${template.title} ${long}-${y}`;
  if(template.group==='unit')return template.title.replace(/AUGUST\s*-\s*(?:2026|26)/i,long+'-'+y);
  if(template.group==='subsidy')return `KISHOR EXPORTS ( UNIT - 2 ) SUBSIDY SHEET ${long} - ${y}`;
  if(template.group==='comparison')return `KISHOR EXPORT — Comparison report ${month}`;
@@ -100,7 +106,7 @@ export function workbookRows(template:SheetTemplate,doc:SheetDocument,documents:
  calc.forEach((r,i)=>{const line=i+3;out.push(template.columns.map(c=>{
   if(c.key==='A')return i+1;const v=r.values[c.key]??null;
   if(r.input.overrides?.[c.key]!==undefined)return v;
-  if(template.links[c.key]){const [targetId,targetColumn]=template.links[c.key],target=sheetTemplates.find(t=>t.id===targetId),other=documents[targetId];
+  if(template.links[c.key]){const [targetId,targetColumn]=template.links[c.key],target=allSheetTemplates.find(t=>t.id===targetId),other=documents[targetId];
    if(target&&other?.rows.length&&exportedIds.includes(targetId)){const end=target.columns.at(-1)!.key,name=target.sheetName.replace(/'/g,"''");return {f:`IFERROR(VLOOKUP($B${line},'${name}'!$B$3:$${end}$${other.rows.length+2},${columnIndex(targetColumn)},FALSE),${typeof v==='number'?v:0})`,v:typeof v==='number'?v:0};}
    return v;
   }

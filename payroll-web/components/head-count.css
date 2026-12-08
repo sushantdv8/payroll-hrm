@@ -1,0 +1,17 @@
+.hc-table td,.hc-table th{text-align:center}
+.hc-table td:first-child,.hc-table th:first-child{text-align:left}
+.hc-num{width:72px;text-align:right}
+.hc-total{background:var(--c-primary-soft);font-weight:600}
+.hc-table tfoot td{background:var(--c-bg);font-weight:700}
+.hc-state{align-self:end;padding:4px 10px;border:1px solid var(--c-border-2);background:var(--c-surface)}
+.hc-state.is-locked{border-color:#2f7d4f;color:var(--c-ok);font-weight:600}
+.hc-cfg{display:grid;gap:8px;max-width:560px;padding:10px;border:1px solid var(--c-border-2);background:var(--c-surface)}
+.hc-cfg label{display:grid;gap:4px}
+.hc-note{margin:0;color:var(--c-muted);font-size:.85rem}
+.hc-err{margin:0;color:var(--c-danger)}
+.hc-off td{background:var(--c-warn-bg)}
+.hc-num-cell{text-align:right}
+.hc-set{border:1px solid var(--c-border-2);padding:8px 10px;display:grid;gap:6px}
+.hc-checks{display:flex;flex-wrap:wrap;gap:6px 16px}
+.hc-deps{max-height:200px;overflow:auto}
+.hc-cfg .hc-checks label{display:flex;gap:4px;align-items:center}

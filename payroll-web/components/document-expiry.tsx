@@ -5,13 +5,14 @@ import {toast} from 'sonner';
 import {requestJson} from '@/lib/client-api';
 import {hrDirect} from '@/lib/access';
 import {useCanOpen,useIdentity} from '@/components/access-context';
+import {todayISO} from '@/lib/smart-dates';
 
 // Employee document expiry reminders: documents (Employee Documents, with an expiry date) that have expired or expire
 // within 30 days. Read from the Documents / Expiry report, so each user only gets reminders for the units and the
 // documents the user is allowed to see. Shown on the HR Dashboard and, once per sign-in window, as a notice on opening.
 type Report={columns:string[];rows:string[][]};
 export type ExpiryRow={paycode:string;name:string;department:string;category:string;file:string;expiry:string;status:string;days:number};
-const today=()=>new Date().toISOString().slice(0,10);
+const today=()=>todayISO();
 const dayNumber=(date:string)=>Math.round(Date.parse(date+'T00:00:00Z')/864e5);
 
 export function useDocumentExpiry(dataset:string,enabled=true){

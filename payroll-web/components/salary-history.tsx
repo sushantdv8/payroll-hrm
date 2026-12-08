@@ -1,4 +1,5 @@
 'use client';
+import {searcher,employeeFields} from '@/lib/smart-search';
 
 import {useMemo,useState} from 'react';
 import {useQuery} from '@tanstack/react-query';
@@ -14,6 +15,8 @@ import {Input} from '@/components/ui/input';
 import {Table,TableBody,TableCell,TableHead,TableHeader,TableRow} from '@/components/ui/table';
 import {ErrorMessage,Picker} from './payroll-controls';
 import './salary-history.css';
+import {SmartMonth} from './smart-date';
+import {defaultMonth} from '@/lib/smart-dates';
 
 const pageSize=20;
 const numberFormat=new Intl.NumberFormat('en-IN',{maximumFractionDigits:20});
@@ -36,7 +39,7 @@ function Components({title,items}:{title:string;items:SalarySnapshot['earnings']
 }
 
 export function SalaryHistory({employees,companyName,dataset='manual',title='Salary history'}:{employees:Employee[];companyName:string;dataset?:string;title?:string}){
-  const [month,setMonth]=useState('2026-08');
+  const [month,setMonth]=useState(()=>defaultMonth(dataset));
   const [employeeId,setEmployeeId]=useState('all');
   const [search,setSearch]=useState('');
   const [paymode,setPaymode]=useState('all');
@@ -78,9 +81,9 @@ export function SalaryHistory({employees,companyName,dataset='manual',title='Sal
     return [{value:'all',label:'All employees with saved history'},...Array.from(options.values()).sort((a,b)=>a.label.localeCompare(b.label))];
   },[rows,employeeId,employeeMap]);
   const filtered=useMemo(()=>{
-    const term=search.trim().toLocaleLowerCase();
+    const test=searcher(search);
     return rows.filter(row=>row.record.month===month&&(employeeId==='all'||row.record.employeeId===employeeId)&&(paymode==='all'||row.employee?.paymentMode===paymode)&&
-      [row.name,row.paycode,row.cardNo].join(' ').toLocaleLowerCase().includes(term))
+      test([row.name,row.paycode,row.cardNo,row.employee?.department,row.employee?.location],row.employee?employeeFields(row.employee):{name:row.name,code:row.paycode,paycode:row.paycode,card:row.cardNo}))
       .sort((a,b)=>a.paycode.localeCompare(b.paycode,undefined,{numeric:true})||a.name.localeCompare(b.name)||a.record.sourceDataset.localeCompare(b.record.sourceDataset));
   },[rows,month,employeeId,search,paymode]);
   const pageCount=Math.max(1,Math.ceil(filtered.length/pageSize));
@@ -159,7 +162,7 @@ export function SalaryHistory({employees,companyName,dataset='manual',title='Sal
     <section className="panel">
       <h2 className="panel-title">Find saved salary records</h2>
       <div className="salary-filter-grid">
-        <label>Month<Input type="month" aria-label="Salary history month" value={month} onChange={event=>{
+        <label>Month<SmartMonth dataset={dataset} aria-label="Salary history month" value={month} onChange={value=>{const event={target:{value}};
           if(/^\d{4}-(0[1-9]|1[0-2])$/.test(event.target.value)){setMonth(event.target.value);resetSelection();}
         }}/></label>
         <label>Payment Mode<Picker label="Payment mode" value={paymode} onChange={value=>{setPaymode(value);resetSelection();}} options={[{value:'all',label:'All'},{value:'Bank',label:'Bank'},{value:'Cheque',label:'Cheque'},{value:'Cash',label:'Cash'}]}/></label>

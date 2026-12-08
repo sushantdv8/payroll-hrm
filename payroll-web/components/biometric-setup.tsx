@@ -1,4 +1,5 @@
 'use client';
+import {searcher} from '@/lib/smart-search';
 import './time-office.css';
 import './biometric.css';
 import {useEffect,useMemo,useState} from 'react';
@@ -7,8 +8,9 @@ import {toast} from 'sonner';
 import type {Employee} from '@/lib/payroll';
 import {requestJson} from '@/lib/client-api';
 import {monthLabel,realResignDate} from '@/lib/report-utils';
-import {DEFAULT_BIO_URL,matchAll,type BioLinkTurnedAway,type BioMap,type BioSettings,type BioState,type BioUser,type Match} from '@/lib/biometric';
+import {DEFAULT_BIO_URL,matchAll,type BioMap,type BioSettings,type BioState,type BioUser,type Match} from '@/lib/biometric';
 import {useCanOpen} from './access-context';
+import {UsbUpload} from './biometric-usb';
 
 // Utilities › Biometric Machine Setup: where the punches come from (the Biometric Attendance app), which machines
 // belong to this company, which machine user ID is which employee, and the fetch history. The punches themselves are
@@ -18,8 +20,6 @@ type Filter='all'|'none'|'auto'|'manual'|'ignored';
 const post=<T,>(body:object)=>requestJson<T>('/api/biometric',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
 const when=(v:string|null|undefined)=>v?v.replace('T',' ').slice(0,16):'—';
 const ago=(s:number|null|undefined)=>{if(s==null)return 'never';return s<90?`${s} seconds ago`:s<5400?`${Math.round(s/60)} minutes ago`:`${Math.round(s/3600)} hours ago`;};
-// a Server Link reached this server but its key was refused: say so, it is the usual first mistake at the office
-const turnedAwayText=(t:BioLinkTurnedAway)=>`${t.agent?`A Server Link (${t.agent})`:'A call'} from ${t.ip||'an unknown address'} reached this server ${ago(t.secondsAgo)}, but the key it sent was refused (${t.keyLength} characters; a key made by this server has 43). If that is the office computer, start its Server Link again with the key of this server: Start Server Link.cmd --key <key>.`;
 const HOW:Record<Match['how'],string>={manual:'Chosen',ignored:'Not an employee',card:'Card No.',paycode:'Paycode',none:'Not matched'};
 
 export function BiometricSetup({dataset,employees,title,onOpen}:{dataset:string;employees:Employee[];title:string;onOpen?:(screen:string)=>boolean}){
@@ -55,15 +55,13 @@ export function BiometricSetup({dataset,employees,title,onOpen}:{dataset:string;
  return <div className="to-window bio-window">
   <div className="to-titlebar"><strong>{title}</strong>{busy&&<span className="to-status" role="status">Please wait…</span>}</div>
   <div className="bio-body">
-   {link?<fieldset className="to-fieldset bio-connect"><legend>Office link</legend>
-    <p className={'bio-msg '+(link.online?'is-ok':'is-bad')} role="status">{link.online?`Connected to the office computer${link.agent?` (${link.agent})`:''} - last contact ${ago(link.secondsAgo)}.`:'The office computer is not connected.'}</p>
-    {!link.online&&link.turnedAway&&link.turnedAway.keyLength>0&&<p className="bio-msg is-bad" role="status">{turnedAwayText(link.turnedAway)}</p>}
+   {link?<fieldset className="to-fieldset bio-connect"><legend>Office computer</legend>
+    <p className={'bio-msg '+(link.online?'is-ok':'is-bad')} role="status">{link.online?`The office computer sends the machine punches by itself${link.agent?` (${link.agent})`:''} - last received ${ago(link.secondsAgo)}.`:link.lastSeen?`Nothing has arrived from the office computer for ${ago(link.secondsAgo).replace(' ago','')}. Check that it is switched on and has internet.`:'No punches have arrived from the office computer yet.'}</p>
     <button type="button" className="to-btn" disabled={!!busy} onClick={()=>void refresh()}>Check again</button>
     {configDirty&&<button type="button" className="to-btn is-primary" disabled={!!busy} onClick={()=>void saveConfig()}>Save</button>}
     {settings&&configDirty&&<button type="button" className="to-btn" disabled={!!busy} onClick={()=>{setUrl(null);setDevices(null);setTest(null);}}>Cancel</button>}
-    <p className="to-note">The machines are in the office, so this server cannot reach them. The Biometric Attendance app runs on a computer there and its <b>Server Link</b> connects to this server (it only makes outgoing calls); the machine list, Download and the punches all go through it. {link.online?'':'On the office computer start "Start Server Link" and keep its window open - this screen turns green by itself. If it is already running and this stays red, its window says why (or run: Start Server Link.cmd --test).'}</p>
-   </fieldset>
-   :<fieldset className="to-fieldset bio-connect"><legend>Biometric Attendance app</legend>
+    <p className="to-note">The machines are in the office. A small program on a computer there (<b>Punch Sync</b>) downloads them every few minutes and sends the punches here - nobody has to press anything. This screen and Time Updation work from those punches.</p>
+   </fieldset>   :<fieldset className="to-fieldset bio-connect"><legend>Biometric Attendance app</legend>
     <label className="bio-url">Address<input className="to-input" value={shownUrl} onChange={e=>{setUrl(e.target.value);setTest(null);}} spellCheck={false} placeholder={DEFAULT_BIO_URL}/></label>
     <button type="button" className="to-btn" disabled={!!busy} onClick={()=>void testUrl()}>Test</button>
     <button type="button" className="to-btn is-primary" disabled={!!busy||!configDirty} onClick={()=>void saveConfig()}>Save</button>
@@ -72,31 +70,32 @@ export function BiometricSetup({dataset,employees,title,onOpen}:{dataset:string;
     {test&&<p className={'bio-msg '+(test.ok?'is-ok':'is-bad')} role="status">{test.text}</p>}
     <p className="to-note">The Biometric Attendance app (installed with BiometricAttendance_Setup) downloads the machines and keeps every punch. Start it on the computer that is on the machines&apos; network; this screen reads it from there. Use http://127.0.0.1:5180 when it runs on this computer.</p>
    </fieldset>}
-   <div className="bio-tabs" role="tablist">{([['machines','Machines'],['match','Employee Match'],['history','Fetch History']] as const).map(([v,l])=><button key={v} type="button" role="tab" aria-selected={tab===v} className={tab===v?'is-active':''} onClick={()=>setTab(v)}>{l}</button>)}
+   {link&&<UsbUpload dataset={dataset}/>}
+    <div className="bio-tabs" role="tablist">{([['machines','Machines'],['match','Employee Match'],['history','Fetch History']] as const).map(([v,l])=><button key={v} type="button" role="tab" aria-selected={tab===v} className={tab===v?'is-active':''} onClick={()=>setTab(v)}>{l}</button>)}
     {onOpen&&canOpen('transaction/time')&&<button type="button" className="to-btn bio-go" onClick={()=>onOpen('transaction/time')}>Go to Time Updation</button>}</div>
    {settingsQ.error&&<p className="bio-msg is-bad">{settingsQ.error.message}</p>}
    {tab==='machines'&&<section className="bio-pane">
-    {stateQ.isPending&&settingsQ.isSuccess&&<p className="to-note">Connecting to the Biometric Attendance app…</p>}
+    {stateQ.isPending&&settingsQ.isSuccess&&<p className="to-note">{link?'Reading the machine list…':'Connecting to the Biometric Attendance app…'}</p>}
     {stateQ.error&&<div className="bio-msg is-bad">{stateQ.error.message} <button type="button" className="to-btn" onClick={()=>void stateQ.refetch()}>Try again</button></div>}
     {state&&<>
      <div className="to-row bio-bar">
-      <button type="button" className="to-btn is-primary" disabled={!!busy||!toDownload.length} onClick={()=>void download(toDownload)}>{busy==='download'?'Downloading…':chosen.length?'Download this company’s machines':'Download all machines'}</button>
+      {!link&&<button type="button" className="to-btn is-primary" disabled={!!busy||!toDownload.length} onClick={()=>void download(toDownload)}>{busy==='download'?'Downloading…':chosen.length?'Download this company’s machines':'Download all machines'}</button>}
       <button type="button" className="to-btn" disabled={!!busy} onClick={()=>void (link?refresh():stateQ.refetch())}>Refresh</button>
-      <label>Auto download<select className="to-input" value={state.autoMinutes} disabled={!!busy} onChange={e=>void setAuto(Number(e.target.value))}>{[[0,'Off'],[15,'Every 15 min'],[30,'Every 30 min'],[60,'Every hour'],[120,'Every 2 hours']].map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
-      <span className="to-note">{state.totals.logs.toLocaleString('en-IN')} punches saved in the app · last {when(state.totals.last)}</span>
+      {!link&&<label>Auto download<select className="to-input" value={state.autoMinutes} disabled={!!busy} onChange={e=>void setAuto(Number(e.target.value))}>{[[0,'Off'],[15,'Every 15 min'],[30,'Every 30 min'],[60,'Every hour'],[120,'Every 2 hours']].map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>}
+      <span className="to-note">{state.totals.logs.toLocaleString('en-IN')} punches saved{link?'':' in the app'} · last {when(state.totals.last)}</span>
      </div>
      <div className="bio-scroll"><table className="bio-table"><thead><tr><th title="Machines of this company">Use</th><th>Machine</th><th>IP : Port</th><th>Status</th><th className="num">Punches</th><th>Last punch</th><th>Last download</th><th/></tr></thead>
-      <tbody>{state.devices.map(d=><tr key={d.id} className={used(d.id)?'':'is-off'}>
-       <td className="c"><input type="checkbox" aria-label={`Use ${d.name} for this company`} checked={chosen.includes(d.id)} disabled={!!busy} onChange={e=>setDevices(e.target.checked?[...chosen,d.id]:chosen.filter(n=>n!==d.id))}/></td>
-       <td><b>{d.name}</b>{(nameCount.get(d.name)||0)>1&&<div className="bio-small">Same name as another machine: rename one in the app.</div>}</td><td>{d.ip}:{d.port}{!d.sameNetwork&&<span className="bio-warn" title="This computer is not on that machine's network"> (other network)</span>}</td>
-       <td className={d.status==='online'?'bio-ok':d.status==='error'?'bio-bad':''} title={d.message||''}>{d.busy?`Busy (${d.busy})`:d.status==='online'?'Online':d.status==='error'?'Not connected':'Not checked'}{d.status==='error'&&d.message&&<div className="bio-small">{d.message}</div>}</td>
+      <tbody>{state.devices.map(d=><tr key={d.id} className={used(d.id)||d.status==='usb'?'':'is-off'}>
+       <td className="c">{d.status!=='usb'&&<input type="checkbox" aria-label={`Use ${d.name} for this company`} checked={chosen.includes(d.id)} disabled={!!busy} onChange={e=>setDevices(e.target.checked?[...chosen,d.id]:chosen.filter(n=>n!==d.id))}/>}</td>
+       <td><b>{d.name}</b>{(nameCount.get(d.name)||0)>1&&<div className="bio-small">Same name as another machine: rename one in the app.</div>}</td><td>{d.status==='usb'?'USB file':`${d.ip}:${d.port}`}{!d.sameNetwork&&<span className="bio-warn" title="This computer is not on that machine's network"> (other network)</span>}</td>
+       <td className={d.status==='online'?'bio-ok':d.status==='error'?'bio-bad':''} title={d.message||''}>{d.busy?`Busy (${d.busy})`:d.status==='online'?'Online':d.status==='error'?'Not connected':d.status==='usb'?'From USB file':'Not checked'}{d.status==='error'&&d.message&&<div className="bio-small">{d.message}</div>}</td>
        <td className="num">{d.storedLogs.toLocaleString('en-IN')}</td><td>{when(d.lastPunch)}</td><td>{when(d.syncedAt)}</td>
-       <td><button type="button" className="to-btn" disabled={!!busy||!!d.busy} onClick={()=>void download([d.id])}>Download</button></td></tr>)}</tbody></table></div>
+       <td>{!link&&<button type="button" className="to-btn" disabled={!!busy||!!d.busy} onClick={()=>void download([d.id])}>Download</button>}</td></tr>)}</tbody></table></div>
      <p className="to-note">{chosen.length?`Only the ticked machines (${chosenNames.join(', ')||'none found'}) are used for this company.`:'No machine is ticked, so the punches of every machine are used. Tick the machines of this company if other companies use the other machines.'} Press Save after changing the ticks. Machines are added or edited in the Biometric Attendance app{link?' on the office computer':' itself'}.</p>
     </>}
    </section>}
    {tab==='match'&&settings&&<MatchPane dataset={dataset} employees={employees} settings={settings} onSaved={refresh}/>}
-   {tab==='history'&&<section className="bio-pane">{!settings?.history.length?<p className="to-note">Nothing has been fetched yet. Use Biometric Fetch on Time Updation.</p>:
+   {tab==='history'&&<section className="bio-pane">{!settings?.history.length?<p className="to-note">Punches are worked into the attendance automatically; nothing is listed here any more.</p>:
     <div className="bio-scroll"><table className="bio-table"><thead><tr><th>Fetched at</th><th>Month</th><th>Days</th><th className="num">Employees</th><th className="num">Punch days</th><th className="num">Unknown IDs</th><th>Calculated</th></tr></thead>
      <tbody>{settings.history.map((h,i)=><tr key={i}><td>{new Date(h.at).toLocaleString('en-IN')}</td><td>{h.month?monthLabel(h.month):''}</td><td>{h.from}–{h.to}</td><td className="num">{h.employees}</td><td className="num">{h.days}</td><td className="num">{h.unmatched}</td><td>{h.calculated?'Yes':'No'}</td></tr>)}</tbody></table></div>}</section>}
   </div>
@@ -113,8 +112,8 @@ function MatchPane({dataset,employees,settings,onSaved}:{dataset:string;employee
   return users.map(u=>({u,m:m.get(u.userId)!})).sort((a,b)=>a.u.userId.localeCompare(b.u.userId,undefined,{numeric:true}));},[usersQ.data,employees,map]);
  const counts={all:rows.length,none:rows.filter(r=>r.m.how==='none').length,auto:rows.filter(r=>r.m.how==='card'||r.m.how==='paycode').length,manual:rows.filter(r=>r.m.how==='manual').length,ignored:rows.filter(r=>r.m.how==='ignored').length};
  const matchedIds=new Set(rows.map(r=>r.m.employeeId).filter(Boolean));const missing=employees.filter(e=>!realResignDate(e)&&!matchedIds.has(e.id)).length;
- const q=search.trim().toLowerCase();
- const shown=rows.filter(r=>(filter==='all'||(filter==='auto'?r.m.how==='card'||r.m.how==='paycode':r.m.how===filter))&&(!q||[r.u.userId,r.u.name,r.m.employeeId?byId.get(r.m.employeeId)?.name||'':'',r.m.employeeId?byId.get(r.m.employeeId)?.paycode||'':''].join(' ').toLowerCase().includes(q)));
+ const test=searcher(search);
+ const shown=rows.filter(r=>(filter==='all'||(filter==='auto'?r.m.how==='card'||r.m.how==='paycode':r.m.how===filter))&&(()=>{const emp=r.m.employeeId?byId.get(r.m.employeeId):undefined;return test([r.u.userId,r.u.name,emp?.name,emp?.paycode,emp?.department],{id:r.u.userId,user:r.u.userId,name:emp?.name||r.u.name,machine:r.u.name,code:emp?.paycode,paycode:emp?.paycode,dept:emp?.department});})());
  const set=(userId:string,value:string|null)=>setDraft(d=>{const next={...(d??settings.map)};if(value===null)delete next[userId];else next[userId]=value;return next;});
  function choose(userId:string,text:string){const code=text.split(/\s/)[0]?.trim().toLowerCase()||'';if(!code)return;const e=byCode.get(code);if(!e){toast.error(`No employee with paycode ${text.split(/\s/)[0]}.`);return;}set(userId,e.id);}
  async function save(){setSaving(true);try{await post({action:'save-map',dataset,revision:settings.revisions.map,map});setDraft(null);await onSaved();toast.success('Employee match saved');}catch(e){toast.error((e as Error).message);}finally{setSaving(false);}}

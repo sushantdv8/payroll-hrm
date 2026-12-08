@@ -2,13 +2,13 @@
 import {hrModules} from './hrm';
 export type SourceRef={table:string;title?:string};
 export type Screen=
- |{kind:'employees'|'attendance'|'times'|'holidays'|'muster'|'salary'|'salary-sheets'|'import'|'join-resign'|'datasets'|'salary-entry'|'salary-delete'|'resignation'|'bonus-reports'|'pf19'|'pf-kyc'|'biometric'|'users'|'activity'}
+ |{kind:'employees'|'attendance'|'times'|'holidays'|'muster'|'salary'|'salary-sheets'|'import'|'join-resign'|'datasets'|'salary-entry'|'salary-delete'|'resignation'|'bonus-reports'|'pf19'|'pf-kyc'|'biometric'|'users'|'activity'|'layoff'|'inactive'|'otrules'|'newcomers'|'letters'|'headcount'}
  |{kind:'source';tables:SourceRef[];note?:string}
  |{kind:'master';tables:string[];note?:string}
  |{kind:'report';report:string}
  |{kind:'hr';view:string}
  |{kind:'pending';note:string;tables?:SourceRef[]};
-export type MenuItem={id:string;label:string;screen?:Screen;children?:MenuItem[];separatorBefore?:boolean};
+export type MenuItem={id:string;label:string;screen?:Screen;children?:MenuItem[];separatorBefore?:boolean;hidden?:boolean};
 export type MenuGroup={id:string;label:string;items:MenuItem[]};
 
 const mst=(...tables:string[]):Screen=>({kind:'master',tables});
@@ -43,6 +43,11 @@ export const menu:MenuGroup[]=[
  {id:'transaction',label:'Transaction',items:[
   {id:'transaction/shift-change',label:'Monthly Shift Change',screen:mst('tbshiftm','tbeshift')},
   {id:'transaction/time',label:'Time Updation',separatorBefore:true,screen:{kind:'attendance'}},
+  {id:'transaction/time-layoff',label:'Lay-Off',screen:{kind:'layoff'}},
+  {id:'transaction/head-count',label:'Head Count',screen:{kind:'headcount'}},
+  {id:'transaction/time-manual',label:'New Comers Attendance',screen:{kind:'newcomers'}},
+  {id:'transaction/time-ot',label:'OT Rules & Report',screen:{kind:'otrules'}},
+  {id:'transaction/letters',label:'Letters (Warning / Offer)',screen:{kind:'letters'}},
   {id:'transaction/leave',label:'Leave Updation',screen:mst('tblvtentry','tblvopen2')},
   {id:'transaction/loan',label:'Loan Updation',screen:mst('tbloan')},
   {id:'transaction/deduction',label:'Deduction Updation',screen:mst('tbmded')},
@@ -95,7 +100,7 @@ export const menu:MenuGroup[]=[
   {id:'specific/salary',label:'Salary Register',screen:rpt('salary')},
  ]},
  {id:'hr',label:'HR Management',items:[
-  {id:'hr/dashboard',label:'HR Dashboard',screen:{kind:'hr',view:'dashboard'}},
+  {id:'hr/dashboard',label:'HR Dashboard',screen:{kind:'hr',view:'dashboard'},hidden:true},
   {id:'hr/profiles',label:'Employee Personal Details',screen:{kind:'hr',view:'profiles'}},
   ...hrModules.map(m=>({id:'hr/'+m.key,label:m.title,screen:{kind:'hr' as const,view:m.key}})),
   {id:'hr/documents',label:'Employee Documents',screen:{kind:'hr',view:'documents'}},
@@ -103,6 +108,7 @@ export const menu:MenuGroup[]=[
   {id:'hr/reports',label:'HR Reports & Annual Finance',screen:{kind:'hr',view:'reports'}},
   {id:'hr/letters',label:'HR Letters',screen:{kind:'hr',view:'letters'}},
   {id:'hr/settings',label:'Company HR & Payroll Rules',screen:{kind:'hr',view:'settings'}},
+  {id:'hr/lunchwork',label:'Lunch Work Dates',screen:{kind:'hr',view:'lunchwork'}},
   {id:'hr/audit',label:'Approval & Change History',screen:{kind:'hr',view:'audit'}},
  ]},
  {id:'utilities',label:'Utilities',items:[
@@ -110,6 +116,7 @@ export const menu:MenuGroup[]=[
   {id:'utilities/import',label:'Import Records',screen:{kind:'import'}},
   // Biometric machines (through the Biometric Attendance app): connection, machines, employee match, fetch history.
   {id:'utilities/biometric',label:'Biometric Machine Setup',screen:{kind:'biometric'}},
+  {id:'utilities/inactive',label:'Automatic Inactive Users',screen:{kind:'inactive'}},
   // Logins: the Super Admin makes Admins and Users, an Admin makes Users; each login gets the rights chosen here. Every login keeps an activity log.
   {id:'utilities/users',label:'Users & Roles',separatorBefore:true,screen:{kind:'users'}},
   {id:'utilities/activity',label:'Activity Log',screen:{kind:'activity'}},

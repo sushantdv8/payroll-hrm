@@ -23,12 +23,11 @@ browser --HTTPS--> hosting (CDN, LiteSpeed) --> sign-in layer --unix socket--> t
 | Package manager | npm |
 | Build command | `npm run build` |
 | Entry file | `deploy/hostinger/server.js` |
-| Environment variables | `PUBLIC_ORIGIN` = `https://<the address people type>` and `ADMIN_PASSWORD_HASH` = the output of `node deploy/signin-layer/make-admin-hash.mjs` (you type the Super Admin password; only its hash is printed; on Windows / macOS add `--clipboard` to get the hash into the clipboard without showing it, then paste it into the variable). Optional: `PAYROLL_DATA_DIR` |
+| Environment variables | `PUBLIC_ORIGIN` = `https://<the address people type>` and `ADMIN_PASSWORD_HASH` = the output of `node deploy/signin-layer/make-admin-hash.mjs` (you type the Super Admin password; only its hash is printed; on Windows / macOS add `--clipboard` to get the hash into the clipboard without showing it, then paste it into the variable). The compliance (Rachi) workspace sign-in is off until `RACHI_PASSWORD_HASH` (scrypt hash of its password, made with make-admin-hash.mjs) is set. Optional: `PAYROLL_DATA_DIR` |
 
 Until both variables are set the app answers "not configured". Never put the password itself in a variable.
 
-**Biometric machines (optional): `BIOMETRIC_LINK_KEY`.** The machines are in the office, so Biometric Machine Setup / Biometric Fetch cannot reach them from the hosting. With this key set, a small *Server Link* program on the office PC connects
-to the server over HTTPS and does that work (`docs/BIOMETRIC-LINK.md`). Make the key on the server without showing it: `node deploy/signin-layer/make-link-key.mjs --write-to ~/payroll-data/app.env`, restart the app; read it again (to type it on the
+**Biometric machines (optional): `BIOMETRIC_LINK_KEY`.** The machines are in the office, so the hosting cannot reach them. With this key set, a small *Punch Sync* program on the office PC sends the punches to the server over HTTPS by itself every few minutes; Biometric Machine Setup, Biometric Fetch, the Multi Punch report and Time Updation's "Update from machines" work from the stored punches (`docs/BIOMETRIC-LINK.md`). Make the key on the server without showing it: `node deploy/signin-layer/make-link-key.mjs --write-to ~/payroll-data/app.env`, restart the app; read it again (to type it on the
 office PC) with `... make-link-key.mjs --show ~/payroll-data/app.env`. Without the key nothing of this is active.
 
 **Settings file.** The same names can be kept in a file of `KEY=VALUE` lines, `<PAYROLL_DATA_DIR>/app.env` (or the file named by `PAYROLL_ENV_FILE`); real environment variables win over it. Keep it private (`chmod 600`; `make-admin-hash.mjs --write-to <file>` creates it that way). The log (`console.log` of the app) says which file was read.

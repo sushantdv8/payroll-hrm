@@ -1,6 +1,7 @@
 import type {Employee} from '@/lib/payroll';
 import {classifyDay,type Tone} from '@/lib/smart-report';
 import {dmy,monthLabel} from '@/lib/report-utils';
+import {handOrMachine,markShown} from '@/lib/multi-punch';
 import type {ReportContext} from './report-form';
 import {halves,hhmm,markCounts,minutes,monthDaysOf} from './report-parts';
 
@@ -10,7 +11,7 @@ export function DailyDetail({ctx,e,day}:{ctx:ReportContext;e:Employee;day:number
  const a=ctx.attendance.get(e.id);const d=a?.days.find(x=>x.day===day);const month=a?.days||[];
  const x=(ctx.extras[String(e.sourceKey||e.id)]||{}) as {sft?:string};
  const shift=d?.shift||ctx.lists.tbshift?.find(s=>s.code===x.sft)?.name||'';
- const inT=d?.manualIn||d?.machineIn||'',outT=d?.manualOut||d?.machineOut||'';
+ const inT=handOrMachine(d?.manualIn,d?.machineIn,d?.punches),outT=handOrMachine(d?.manualOut,d?.machineOut,d?.punches);
  const f=classifyDay(d?.first||'',d?.second||'',!!(inT||outT));
  const last=monthDaysOf(ctx.month);const byDay=new Map(month.map(m=>[m.day,m]));
  const c=markCounts(a);const present=(c.P||0)+(c.OD||0)+(c['WO*']||0)+(c['HD*']||0),absent=(c.A||0)+(c.LWP||0),leave=['EL','PL','CL','SL','CO','MT','SP'].reduce((s,k)=>s+(c[k]||0),0),off=(c.WO||0)+(c.HD||0);
@@ -21,7 +22,7 @@ export function DailyDetail({ctx,e,day}:{ctx:ReportContext;e:Employee;day:number
   <div className="dd-who"><b>{e.name}</b><span>{e.paycode}{e.cardNo?` · Card ${e.cardNo}`:''}</span><span>{[e.department,e.designation].filter(Boolean).join(' · ')||'—'}</span></div>
   <section className="dd-card"><h4>{dmy(ctx.date)} · {weekday}</h4>
    <div className="dd-status"><span className={'rpt-sm-badge'+tone(f.tone)}>{f.label}</span>{shift&&<span className="dd-shift">Shift {shift}</span>}</div>
-   {d?<dl className="dd-kv"><dt>In</dt><dd>{inT||'—'}</dd><dt>Out</dt><dd>{outT||'—'}</dd><dt>1st half</dt><dd>{d.first||'—'}</dd><dt>2nd half</dt><dd>{d.second||'—'}</dd>
+   {d?<dl className="dd-kv"><dt>In</dt><dd>{inT||'—'}</dd><dt>Out</dt><dd>{outT||'—'}</dd><dt>1st half</dt><dd>{d.first?markShown(d.first):'—'}</dd><dt>2nd half</dt><dd>{d.second?markShown(d.second):'—'}</dd>
      <dt>Work hours</dt><dd>{d.workHours||'—'}</dd><dt>Late</dt><dd>{d.late||d.sourceLateHours||'—'}</dd><dt>Overtime</dt><dd>{d.ot||'—'}{d.approvedOt?' (approved)':''}</dd>
      {extra.filter(([,v])=>v).map(([k,v])=><div key={k} className="dd-kv-row"><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
     :<p className="dd-none">No attendance is saved for this employee for {monthLabel(ctx.month)}.</p>}

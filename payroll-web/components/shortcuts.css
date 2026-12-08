@@ -1,0 +1,12 @@
+html .fav-bar{position:sticky;top:56px;z-index:20;display:flex;align-items:stretch;gap:0;background:var(--c-surface);border-bottom:1px solid var(--c-border);padding:0 12px;overflow-x:auto}
+html .fav-title{display:inline-flex;align-items:center;gap:4px;flex:none;padding:0 12px 0 0;margin-right:6px;border-right:1px solid var(--c-border);font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--c-muted)}
+html .fav-bar ul{display:flex;flex-wrap:nowrap;margin:0;padding:0;list-style:none}
+html .fav-bar li{display:inline-flex;align-items:center;flex:none;border-bottom:2px solid transparent}
+html .fav-bar li.is-active{border-bottom-color:var(--c-primary)}
+html .fav-bar button{border:0;background:none;color:var(--c-text);font:inherit;font-size:13px;cursor:pointer}
+html .fav-bar .fav-open{padding:9px 4px 9px 10px}
+html .fav-bar li.is-active .fav-open{color:var(--c-primary);font-weight:600}
+html .fav-bar .fav-remove{display:inline-flex;padding:9px 8px 9px 2px;opacity:0;color:var(--c-muted)}
+html .fav-bar li:hover .fav-remove,html .fav-bar .fav-remove:focus-visible{opacity:1}
+html .fav-bar .fav-open:focus-visible,html .fav-bar .fav-remove:focus-visible{outline:2px solid var(--c-primary);outline-offset:-2px}
+@media (hover:none){html .fav-bar .fav-remove{opacity:.7}}

@@ -23,7 +23,7 @@ export type AccessSection={id:string;label:string;rows:AccessRow[]};
 function rightsOf(s:Screen):string[]{
  switch(s.kind){
   case 'master': case 'employees': case 'holidays': case 'salary-entry': return ['view','add','edit','delete'];
-  case 'attendance': case 'times': case 'resignation': case 'biometric': case 'salary-sheets': case 'bonus-reports': case 'pf19': case 'pf-kyc': return ['view','edit'];
+  case 'attendance': case 'layoff': case 'headcount': case 'otrules': case 'newcomers': case 'letters': case 'times': case 'resignation': case 'biometric': case 'salary-sheets': case 'bonus-reports': case 'pf19': case 'pf-kyc': return ['view','edit'];
   case 'salary-delete': return ['view','delete'];
   case 'import': return ['view','add'];
   default: return ['view'];
@@ -84,7 +84,7 @@ const hrItemAllowed=(a:HrIdentity,view:string)=>{
  if(view==='reports')return Object.values(a.permissions.modules).some(p=>p.includes('reports'));
  if(view==='letters')return hrDirect(a,'employees','reports');
  if(view==='processing')return hrDirect(a,'attendance','edit')||hrDirect(a,'payroll','edit')||hrDirect(a,'payroll','delete');
- return hrDirect(a,view==='profiles'?'employees':view);
+ return hrDirect(a,view==='profiles'?'employees':view==='lunchwork'?'settings':view);
 };
 // The Activity Log: the Super Admin and Admins read the log of the Users (and their own); a User reads its own only when it was given the View right of the screen.
 export const mayReadActivity=(a:HrIdentity)=>isSuper(a)||roleOf(a)==='admin'||screenRight(a,'utilities/activity','view');
@@ -98,8 +98,11 @@ export function itemAllowed(a:HrIdentity,item:MenuItem):boolean{
  if(s.kind==='hr')return hrItemAllowed(a,s.view);
  return screenRight(a,item.id,'view');
 }
+export const HOME_SCREEN='hr/dashboard';
 // The first screen a login may open (where it lands after signing in); empty when no screen has been given to it.
 export function firstScreen(a:HrIdentity):string{
+ // the HR Dashboard is the home page: a login lands on it when it may open it, else on the first screen it has
+ for(const g of menu)for(const {item} of leaves(g.items))if(item.id===HOME_SCREEN&&item.screen&&itemAllowed(a,item))return item.id;
  for(const g of menu)for(const {item} of leaves(g.items))if(item.screen&&itemAllowed(a,item))return item.id;
  return '';
 }
@@ -196,4 +199,4 @@ export function redactEmployees<T extends object>(a:HrIdentity,list:T[]):T[]{
  return list.map(e=>{const out={...e} as Record<string,unknown>;for(const f of personalFields)if(typeof out[f]==='string')out[f]='';return out as T;});
 }
 // The HR records Time Updation and Salary Preparation need to work out attendance and salary (shifts, holidays, leave rules, loans ...).
-export const payrollRecordModules=new Set(['shifts','holidays','salary-profile','roster','leave-types','overtime','revision','loan','loan-payment','bonus','expenses','attendance-approval']);
+export const payrollRecordModules=new Set(['shifts','holidays','salary-profile','roster','leave-types','overtime','revision','loan','loan-payment','bonus','expenses','attendance-approval','incentive','room-rent','advance-manual','other-destination','miss-punch','b4-attendance','absent-deduction']);

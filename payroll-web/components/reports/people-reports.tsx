@@ -9,9 +9,10 @@ import type {ReportConfig,ReportContext,ReportOption,ReportPage} from './report-
 import {appointmentHindiPage,dutyJoinPage,personalFormOptions} from './personal-forms';
 import {Header,extraOf,listName,n2,ownerOf,tablePages,type Column} from './report-parts';
 import {Sections,masterQuery} from './salary-reports';
+import {todayISO} from '@/lib/smart-dates';
 
 const ALL_FILTERS=['company','subCompany','location','dhead','department','designation','category','salaryGrade','leaveGrade','shift'] as const;
-const today=(ctx:ReportContext)=>dmy(ctx.printDate||new Date().toISOString().slice(0,10));
+const today=(ctx:ReportContext)=>dmy(ctx.printDate||todayISO());
 const age=(dob:string,on:string)=>{if(!dob||dob>='2099')return '';const a=new Date(on||Date.now()),b=new Date(dob);let y=a.getFullYear()-b.getFullYear();if(a<new Date(a.getFullYear(),b.getMonth(),b.getDate()))y--;return y>0&&y<120?String(y):'';};
 
 function Kv({items}:{items:[string,string][]}){return <div className="rpt-kv">{items.map(([k,v])=><Fragment key={k}><b>{k}</b><span>{v||'—'}</span></Fragment>)}</div>;}

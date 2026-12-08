@@ -131,6 +131,10 @@ delete adminModules['hr/dashboard'];
     const att = { employeeId: id, month, revision: 0, days, totals: { worked: '', weeklyOff: '', holiday: '', leave: '', payable: '', absent: '' }, leaveLedger: [] };
     ok(await call(names.ops, '/api/records', { method: 'POST', body: { action: 'attendance-save', data: att } }));
     ok(await call(names.resign, '/api/records', { method: 'POST', body: { action: 'attendance-save', data: { ...att, revision: 1 } } }), 403);    // Resignation does not save attendance
+    // Payable days come from the hours, so a 12-hour duty passes the 30 days of the month (the original's own months do too); no other total may, and payable stops at twice the days
+    ok(await call(names.ops, '/api/records', { method: 'POST', body: { action: 'attendance-save', data: { ...att, revision: 1, totals: { ...att.totals, payable: 41.5 } } } }));
+    ok(await call(names.ops, '/api/records', { method: 'POST', body: { action: 'attendance-save', data: { ...att, revision: 2, totals: { ...att.totals, payable: 61 } } } }), 400);
+    ok(await call(names.ops, '/api/records', { method: 'POST', body: { action: 'attendance-save', data: { ...att, revision: 2, totals: { ...att.totals, worked: 31 } } } }), 400);
     ok(await call(names.resign, '/api/records', { method: 'POST', body: { action: 'employee-delete', id, revision: edited.json.record.revision } }), 403);
     ok(await call(names.ops, '/api/records', { method: 'POST', body: { action: 'employee-delete', id, revision: edited.json.record.revision } }));
     const s = await call(null, `/api/activity?q=${encodeURIComponent('QA' + stamp.toUpperCase())}`); ok(s);

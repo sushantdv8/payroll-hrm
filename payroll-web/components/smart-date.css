@@ -1,0 +1,20 @@
+.sd{display:inline-flex;align-items:center;gap:2px;vertical-align:middle;max-width:100%}
+.sd>input{min-width:0}
+.sd-b{display:inline-flex;align-items:center;justify-content:center;width:20px;height:22px;padding:0;border:1px solid var(--c-border-2);border-radius:3px;background:var(--c-primary-soft);color:var(--c-text);cursor:pointer;line-height:1}
+.sd-b:hover:not(:disabled),.sd-t:hover:not(:disabled){background:var(--c-primary-soft)}
+.sd-t{padding:0 6px;height:22px;border:1px solid var(--c-border-2);border-radius:3px;background:var(--c-primary-soft);color:var(--c-text);font-size:11.5px;cursor:pointer;white-space:nowrap;line-height:1;width:auto}
+.sd-b:disabled,.sd-t:disabled{opacity:.45;cursor:default}
+.sd-presets{display:inline-flex;flex-wrap:wrap;gap:3px;margin:0 0 0 4px;vertical-align:middle}
+@media print{.sd-b,.sd-t,.sd-presets{display:none}}
+.sd-rb{display:inline-flex;align-items:center;gap:6px;min-height:24px;padding:2px 8px;border:1px solid var(--c-border-2);border-radius:3px;background:var(--c-surface);color:var(--c-text);font:inherit;font-size:13px;cursor:pointer;white-space:nowrap}
+.sd-rb:hover:not(:disabled){background:var(--c-primary-soft)}.sd-rb:disabled{opacity:.55;cursor:default}
+.sd-pop-in{display:flex;gap:4px;align-items:flex-start}
+.sd-pop-presets{display:flex;flex-direction:column;gap:4px;padding:10px 0 10px 10px;min-width:92px}
+.sd-pop-presets .sd-t{height:26px;text-align:left}
+.sd-hint{margin:0;padding:4px 12px 8px;color:var(--c-muted);font-size:11.5px}
+.sd-months{padding:10px 12px 4px;min-width:210px}
+.sd-year{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+.sd-mgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
+.sd-m{height:30px;border:1px solid var(--c-border-2);border-radius:4px;background:var(--c-surface);color:var(--c-text);font-size:12.5px;cursor:pointer}
+.sd-m:hover:not(:disabled){background:var(--c-primary-soft)}.sd-m:disabled{opacity:.35;cursor:default}
+.sd-m.is-in{background:var(--c-primary-soft)}.sd-m.is-end{background:var(--c-primary);border-color:var(--c-primary);color:#fff}

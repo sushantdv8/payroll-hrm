@@ -36,6 +36,24 @@ export async function validateWorkflow(owner:string,row:HrRecord,rows:HrRecord[]
  if(row.module==='leave'){if(rows.some(r=>r.module==='leave'&&r.employeeId===row.employeeId&&r.id!==row.id&&['submitted','approved'].includes(r.status)&&str(r,'from')<=str(row,'to')&&str(r,'to')>=str(row,'from')&&(str(row,'half')==='Full'||str(r,'half')==='Full'||str(r,'half')===str(row,'half'))))throw new RequestError('Another leave request already covers these dates / halves.');}
  if(row.module==='regularization'){const p=parsePunchText(str(row,'punchText'));const a=analysePunches(p);if(a.issues.length)throw new RequestError(a.issues.join('; '));}
  if(['regularization','overtime'].includes(row.module)&&employee){const date=str(row,'date');if(employee.doj&&date<employee.doj||employee.resignDate&&employee.resignDate<'2099-01-01'&&date>employee.resignDate)throw new RequestError('Attendance date is outside employment.');}
+ // Manual entries: Other Destination (days away), Miss Punch (a punch found on the camera), and the monthly amounts that go into the salary.
+ if(row.module==='other-destination'){
+  if(str(row,'to')<str(row,'from'))throw new RequestError('The To date is before the From date.');
+  if(employee&&(employee.doj&&str(row,'from')<employee.doj||employee.resignDate&&employee.resignDate<'2099-01-01'&&str(row,'to')>employee.resignDate))throw new RequestError('The dates are outside employment.');
+  if(rows.some(r=>r.module==='other-destination'&&r.employeeId===row.employeeId&&r.id!==row.id&&str(r,'from')<=str(row,'to')&&str(r,'to')>=str(row,'from')))throw new RequestError('This employee already has an Other Destination entry for these dates. Edit that entry.');
+ }
+ if(row.module==='miss-punch'){
+  const time=str(row,'time'),date=str(row,'date');
+  if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(time))throw new RequestError('Enter the missing punch time as HH:MM (24 hour), for example 18:05.');
+  if(employee&&(employee.doj&&date<employee.doj||employee.resignDate&&employee.resignDate<'2099-01-01'&&date>employee.resignDate))throw new RequestError('The date is outside employment.');
+  if(rows.some(r=>r.module==='miss-punch'&&r.employeeId===row.employeeId&&r.id!==row.id&&str(r,'date')===date&&str(r,'time')===time))throw new RequestError('This punch is already entered.');
+ }
+ if(row.module==='calling-hours'&&!str(row,'evidence')&&!str(row,'evidenceFile'))throw new RequestError('Add the evidence: upload a file or write a note.');
+ if(row.module==='other-destination'&&!str(row,'evidence')&&!str(row,'evidenceFiles'))throw new RequestError('Add the evidence: upload one or more files or write a note.');
+ if(['incentive','room-rent','advance-manual'].includes(row.module)){
+  if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(str(row,'month')))throw new RequestError('Choose the month.');
+  if(!(Number(row.data.amount)>0))throw new RequestError('The amount must be more than zero.');
+ }
  if(row.module==='loan'&&(Number(row.data.emi)<=0||Number(row.data.emi)>loanPrincipal(row)))throw new RequestError('Installment must be positive and no more than the loan total.');
  if(row.module==='loan-payment'){const loan=rows.find(r=>r.id===row.data.loanId);if(!loan||loan.status!=='approved')throw new RequestError('The loan must be approved first.');const rest=loanOutstanding(loan,rows.filter(r=>r.id!==row.id));if(Number(row.data.amount)>rest)throw new RequestError('Recovery is greater than the outstanding loan.');}
  if(row.module==='expenses'){const category=rows.find(r=>r.id===row.data.categoryId);if(Number(category?.data.limit)>0&&Number(row.data.amount)>Number(category!.data.limit))throw new RequestError('Expense exceeds the category claim limit.');}

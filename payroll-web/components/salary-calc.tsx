@@ -8,6 +8,7 @@ import type {MasterRow} from '@/lib/masters';
 import {salaryModes,type SalaryRules} from '@/lib/salary-engine';
 import {buildRules,makeCalculator,type Calculated,type CalcOverrides} from '@/lib/salary-calc-core';
 import type {Extra} from '@/lib/report-utils';
+import type {OtRule} from '@/lib/ot-rules';
 import {requestJson} from '@/lib/client-api';
 import {Button} from '@/components/ui/button';
 import {Table,TableBody,TableCell,TableHead,TableHeader,TableRow} from '@/components/ui/table';
@@ -32,10 +33,11 @@ export function useSalaryCalculator(dataset:string,month:string){
  const attendance=useQuery({queryKey:['report','attendance',dataset,month],queryFn:({signal})=>requestJson<{attendance:AttendanceMonth[]}>('/api/records?'+new URLSearchParams({month,dataset}),{signal}),refetchOnWindowFocus:false});
  // Every input has to load: a failed query (status 'error' is not pending) would otherwise drop heads, rates or settings silently.
  const hr=useQuery({queryKey:['hr-payroll',dataset,month],queryFn:({signal})=>requestJson<HrPayrollContext>('/api/hr-payroll?'+new URLSearchParams({dataset,month}),{signal}),refetchOnWindowFocus:false});
- const ready=rulesReady&&hr.isSuccess&&[rates,earn,ded,overrides,extras,attendance,otSlabs].every(q=>q.isSuccess);
- const error=(rulesError||hr.error||[rates,earn,ded,overrides,extras,attendance,otSlabs].find(q=>q.error)?.error||undefined) as Error|undefined;
+ const otRules=useQuery({queryKey:['ot-rules',dataset],queryFn:({signal})=>requestJson<{rules:OtRule[]}>('/api/ot-rules?'+new URLSearchParams({dataset}),{signal}),refetchOnWindowFocus:false});
+ const ready=rulesReady&&hr.isSuccess&&[rates,earn,ded,overrides,extras,attendance,otSlabs,otRules].every(q=>q.isSuccess);
+ const error=(rulesError||hr.error||[rates,earn,ded,overrides,extras,attendance,otSlabs,otRules].find(q=>q.error)?.error||undefined) as Error|undefined;
  const extraMap=extras.data?.extras;
- const calc=useMemo(()=>makeCalculator({rates:rates.data?.rows||[],earn:earn.data?.rows||[],ded:ded.data?.rows||[],overrides:overrides.data?.rows||[],otSlabs:otSlabs.data?.rows||[],extras:extraMap,attendance:attendance.data?.attendance||[],hr:hr.data},rules,month),[rates.data,earn.data,ded.data,overrides.data,extraMap,attendance.data,otSlabs.data,rules,month,hr.data]);
+ const calc=useMemo(()=>makeCalculator({rates:rates.data?.rows||[],earn:earn.data?.rows||[],ded:ded.data?.rows||[],overrides:overrides.data?.rows||[],otSlabs:otSlabs.data?.rows||[],extras:extraMap,attendance:attendance.data?.attendance||[],hr:hr.data,otRules:otRules.data?.rules},rules,month),[otRules.data,rates.data,earn.data,ded.data,overrides.data,extraMap,attendance.data,otSlabs.data,rules,month,hr.data]);
  return {calc,ready,error,rules};
 }
 

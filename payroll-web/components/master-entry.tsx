@@ -1,4 +1,5 @@
 'use client';
+import {searcher} from '@/lib/smart-search';
 import {useMemo,useState} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {Ban,Download,FilePlus2,Lock,Pencil,Save,Search,Trash2,X} from 'lucide-react';
@@ -17,6 +18,8 @@ import {ConfirmDelete,ErrorMessage} from './payroll-controls';
 import {mayWriteTable,employeeKeyed,isSuper} from '@/lib/access';
 import {useIdentity} from './access-context';
 import './master-entry.css';
+import {SmartDate} from './smart-date';
+import {todayISO} from '@/lib/smart-dates';
 
 type Mode='view'|'edit'|'new';
 type MasterResponse={table:string;columns:string[];rows:MasterRow[]};
@@ -43,7 +46,8 @@ function FieldInput({field,value,disabled,onChange,options,employees}:{field:Mas
   const withCurrent=value&&!list.some(o=>o.value===value)?[{value,label:`${value} (not in list)`},...list]:list;
   control=<NativeSelect id={id} className="master-select" disabled={disabled} value={value} onChange={e=>onChange(e.target.value)}><NativeSelectOption value="">—</NativeSelectOption>{withCurrent.map(o=><NativeSelectOption key={o.value} value={o.value}>{o.label}</NativeSelectOption>)}</NativeSelect>;
  }
- else control=<Input id={id} disabled={disabled} value={value} maxLength={field.max} type={field.type==='int'||field.type==='number'||field.type==='flag'?'number':field.type==='time'?'time':field.type==='date'?'date':'text'} step={field.type==='number'?'any':field.type==='int'||field.type==='flag'?1:undefined} onChange={e=>onChange(e.target.value)}/>;
+ else if(field.type==='date')control=<SmartDate id={id} disabled={disabled} value={value} onChange={onChange}/>;
+ else control=<Input id={id} disabled={disabled} value={value} maxLength={field.max} type={field.type==='int'||field.type==='number'||field.type==='flag'?'number':field.type==='time'?'time':'text'} step={field.type==='number'?'any':field.type==='int'||field.type==='flag'?1:undefined} onChange={e=>onChange(e.target.value)}/>;
  return <label htmlFor={id} className={field.type==='textarea'?'span-2':''}>{field.label}{field.required&&' *'}{control}{field.hint&&<small className="subtle">{field.hint}</small>}</label>;
 }
 
@@ -56,7 +60,7 @@ function MasterTable({dataset,table,employees,onClose}:{dataset:string;table:str
  const [sort,setSort]=useState<'none'|'code'|'name'>(def.classic?'none':'code');const [search,setSearch]=useState('');const [limit,setLimit]=useState(300);const [busy,setBusy]=useState(false);const [error,setError]=useState('');const [removing,setRemoving]=useState(false);
  const employeeNames=useMemo(()=>new Map(employees.map(e=>[String(e.sourceKey||e.id),`${e.paycode} ${e.name}`])),[employees]);
  const display=(col:string,value:string|null)=>{const field=def.fields.find(f=>f.col===col);const v=trimCell(value);if(!field||!v)return v||'—';if(field.type==='date')return dateOnly(v).split('-').reverse().join('/')||'—';if(field.type==='employee')return employeeNames.get(v)||v;if(field.type==='select')return field.options?.find(o=>o.value===v)?.label||v;if(field.type==='lookup'){const o=lookups.get(field.lookup!)?.find(x=>x.value===v);return o?o.label.split(' · ').slice(1).join(' · ')||v:v;}if(field.type==='flag')return v==='1'?'Yes':v==='0'?'No':v;return v;};
- const rows=useMemo(()=>{const q=search.trim().toLowerCase();const list=(query.data?.rows||[]).filter(r=>!q||def.list.some(c=>display(c,r.values[c]).toLowerCase().includes(q)));
+ const rows=useMemo(()=>{const test=searcher(search);const list=(query.data?.rows||[]).filter(r=>test(def.list.map(c=>display(c,r.values[c])),Object.fromEntries(def.list.map(c=>[c,display(c,r.values[c])]))));
   const num=(r:MasterRow)=>def.key.map(c=>trimCell(r.values[c]).padStart(12,'0')).join('|');
   const byName=(a:MasterRow,b:MasterRow)=>{const x=trimCell(a.values[def.nameCol!]).toUpperCase(),y=trimCell(b.values[def.nameCol!]).toUpperCase();return x<y?-1:x>y?1:num(a).localeCompare(num(b));};
   return list.sort((a,b)=>sort!=='code'&&def.nameCol?(sort==='none'?byName(a,b):trimCell(a.values[def.nameCol]).localeCompare(trimCell(b.values[def.nameCol]))):num(a).localeCompare(num(b)));
@@ -67,7 +71,7 @@ function MasterTable({dataset,table,employees,onClose}:{dataset:string;table:str
  const selected=(query.data?.rows||[]).find(r=>r.key===selectedKey)||(def.classic&&!editing&&selectedKey===null?rows[0]||null:null);
  function fill(values:MasterValues){setDraft(Object.fromEntries(def.fields.map(f=>[f.col,f.virtual?'':formValue(f,values[f.col])])));}
  function choose(row:MasterRow){if(editing){toast.error('Save or cancel the current entry first.');return;}setSelectedKey(row.key);fill(row.values);setError('');}
- function startNew(){setMode('new');setSelectedKey(null);fill(Object.fromEntries(def.fields.map(f=>[f.col,def.defaults?.[f.col]??''])));setError('');}
+ function startNew(){setMode('new');setSelectedKey(null);fill(Object.fromEntries(def.fields.map(f=>[f.col,def.defaults?.[f.col]??(f.type==='date'&&f.required?todayISO():'')])));setError('');}
  function startEdit(){if(!selected)return;fill(selected.values);setMode('edit');setError('');}
  function cancel(){setMode('view');setError('');if(selected)fill(selected.values);else setDraft({});}
  async function refresh(){await client.invalidateQueries({queryKey:['masters',dataset,table]});await client.invalidateQueries({queryKey:['master-names',dataset]});}

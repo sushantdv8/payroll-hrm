@@ -1,4 +1,5 @@
 import {saveSalary as saveOne,deleteSalary} from '@/lib/hr-salary-store';
+import {requireConfirm} from '@/lib/confirm';
 import {salarySnapshotSchema,MANUAL_SALARY,type SalarySnapshot} from '@/lib/backup';
 import {ownerId,db,checkOrigin,fail,readBounded,RequestError,ensureEmployee,validDataset,drained} from '@/lib/server-store';
 import {datasetKey} from '@/lib/full-import';
@@ -26,7 +27,7 @@ async function postHandler(request:Request){try{
   if(saved.length)await note(owner,'edit',`Saved salary of ${saved.length} employee${saved.length===1?'':'s'}${typeof input.records[0]?.month==='string'?' for '+input.records[0].month:''}`,{screen:'transaction/salary'});
   return Response.json({saved:saved.length,failed});
  }
- if(input.action==='salary-delete'){
+ if(input.action==='salary-delete'){await requireConfirm('delete this salary');
   if(typeof input.employeeId!=='string'||typeof input.month!=='string'||!monthRe.test(input.month)||!Number.isInteger(input.revision))throw new RequestError('Invalid salary record.');
   await ensureEmployee(owner,input.employeeId);
   const stored=await db().prepare('SELECT id,data FROM salary_snapshots WHERE owner=? AND employee_id=? AND month=?').bind(owner,input.employeeId,input.month).first<{id:string;data:string}>();
@@ -37,7 +38,7 @@ async function postHandler(request:Request){try{
   await note(owner,'delete',`Deleted salary ${input.month}`,{screen:'transaction/salary-delete',detail:{employeeId:input.employeeId}});
   return Response.json({deleted:1});
  }
- if(input.action==='salary-delete-month'){
+ if(input.action==='salary-delete-month'){await requireConfirm('delete the salaries of the month');
   const dataset=datasetKey.parse(input.dataset);if(typeof input.month!=='string'||!monthRe.test(input.month))throw new RequestError('Choose a valid month.');
   await validDataset(owner,dataset);const actor=await hrIdentity(owner);await needScreen(owner,actor,['transaction/salary-delete','transaction/salary'],'delete');
   const scope=await employeeScope(owner,dataset,actor);

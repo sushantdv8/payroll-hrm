@@ -44,3 +44,8 @@ dist/
 # login password hashes and a test script containing real passwords: keep local only
 /installer/login-gate.mjs
 /payroll-web/scripts/test-hrm-api.cjs
+
+# personal data kept on the server only (see payroll-web/lib/rachi-private-data.ts)
+rachi-employee-master-data.json
+/private-data/
+biometric-web/presets/*/devices.json

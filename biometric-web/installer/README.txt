@@ -5,7 +5,11 @@ Downloads users and punch logs from the eSSL / ZKTeco attendance machines (port 
 It only reads from the machines: it never clears logs, changes users or sets the time.
 
 Where     : install it on a PC that is on the same network as the machines
-            (KE1 192.168.11.180, KE2 192.168.11.183, b4 192.168.11.184).
+            (a setup made for an office already lists its machines; without that: KE1 192.168.11.180,
+            KE2 192.168.11.183, b4 192.168.11.184).
+New machine: Machines tab > Add machine (name, IP, port 4370), or put it into
+            %LOCALAPPDATA%\BiometricAttendance\devices.json and restart the app:
+            [{"name":"U2-7","ip":"192.168.1.90","port":4370}]  - nothing else to change.
 Start     : double-click "Biometric Attendance" on the desktop (or in the Start menu).
             It opens in the web browser at http://127.0.0.1:5180
             A small window "Biometric Attendance" stays open (minimised) while it runs.

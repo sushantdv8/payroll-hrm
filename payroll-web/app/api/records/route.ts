@@ -1,4 +1,5 @@
 import {monthNo} from '@/lib/dataset-year';
+import {requireConfirm} from '@/lib/confirm';
 import {hrIdentity,hrEmployees,assertHr,unitAllowed,hrRows} from '@/lib/hr-store';
 import {employeeSchema,holidaySchema,type AttendanceMonth,type Employee,type Holiday} from '@/lib/payroll';
 import {monthPunches} from '@/lib/punch-index';
@@ -64,7 +65,7 @@ if(input.action==='employee-save'||input.action==='holiday-save'){
  const what=isEmployee?`employee ${(value as Employee).paycode} ${(value as Employee).name}`:`holiday ${(value as Holiday).name} (${(value as Holiday).date})`;
  await note(owner,stored?'edit':'add',`${stored?'Changed':'Added'} ${what}`,{screen:isEmployee?'master/employee':'master/holiday',dataset:value.dataset});return Response.json({record:{...value,revision}});}
 if(input.action==='attendance-save'){const record=await saveAttendance(owner,input.data,now);await note(owner,'edit',`Saved attendance ${record.month}`,{screen:'transaction/time',detail:{employeeId:record.employeeId}});return Response.json({record});}
-if(input.action==='employee-delete'||input.action==='holiday-delete'){
+if(input.action==='employee-delete'||input.action==='holiday-delete'){await requireConfirm('delete this record');
  if(typeof input.id!=='string'||!Number.isInteger(input.revision))throw new RequestError('Invalid record.');const isEmp=input.action==='employee-delete';const actor=await hrIdentity(owner);await needScreen(owner,actor,isEmp?'master/employee':'master/holiday','delete');
  const table=isEmp?'employees':'holidays';const row=await db().prepare(`SELECT data,dataset FROM ${table} WHERE id=? AND owner=? AND revision=? AND deleted=0`).bind(input.id,owner,input.revision).first<{data:string;dataset:string}>();if(!row)throw new RequestError('Record changed. Refresh and try again.',409);
  await validDataset(owner,row.dataset);const shown=JSON.parse(row.data) as Employee&Holiday;

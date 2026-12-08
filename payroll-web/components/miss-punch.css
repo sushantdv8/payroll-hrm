@@ -1,0 +1,5 @@
+.mpn-main{display:flex;flex-direction:column;gap:10px;width:100%;min-width:0}
+.mpn-h{font-size:13px;font-weight:600;margin:8px 0 0}
+.mpn-window .bio-table td{vertical-align:middle}
+.mpn-window .bio-table td .to-input{width:100%;min-width:90px}
+.mpn-punch u{text-decoration:underline;text-underline-offset:2px;font-weight:600}

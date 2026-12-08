@@ -1,5 +1,6 @@
 import {useMemo,type ReactNode} from 'react';
-import {useQueries} from '@tanstack/react-query';
+import {sheetSlip,bareCard,type SheetSlipData} from '@/lib/sheet-slip';
+import {useQueries,useQuery} from '@tanstack/react-query';
 import type {AttendanceMonth,Employee} from '@/lib/payroll';
 import type {SalarySnapshot} from '@/lib/backup';
 import type {OriginalSlip} from '@/lib/salary-slip';
@@ -10,6 +11,7 @@ import type {ReportConfig,ReportContext,ReportOption,ReportPage} from './report-
 import {chunk,extraOf,hhmm,minutes,n2,tablePages,type Column} from './report-parts';
 import {unitSheetOptions} from './unit-sheets';
 import {toast} from 'sonner';
+import {fyStart,thisMonth} from '@/lib/smart-dates';
 
 const SAL_FILTERS=['company','subCompany','location','department','category','salaryGrade'] as const;
 
@@ -62,6 +64,7 @@ function groupSummary(ctx:ReportContext,key:string,title:string,label:string,by:
 
 const salaryOptions:ReportOption[]=[
  {value:'register',label:'Salary Sheet/Salary Register',needs:['salaries'],build:ctx=>registerPages(ctx),excel:registerExcel},
+ {value:'crystal',label:'Salary Register (original format)',note:"The original software's Salary Register: four employees to a landscape page with attendance detail, head-wise rate / earnings / arrears, OT, deductions, net payable and a signature box; Grand Total on the last page.",needs:['salaries','attendance'],build:crystalPages,calcSalaries:true},
  {value:'ot',label:'O.T. Sheet',needs:['salaries','attendance'],note:'OT hours are added up from the saved daily OT hours. OT amounts need the confirmed OT rate rules.',build:ctx=>{const withSalary=ctx.options.salaryWithOt;return tablePages(ctx,{key:'ot',title:'O.T. Sheet',subtitle:subtitle(ctx),perPage:ctx.options.otExtraSpace?16:26,
   columns:[{h:'Sno',cls:'c'},{h:'Paycode'},{h:'Employee Name'},{h:'Department'},{h:'OT Hrs',cls:'num'},...(withSalary?[{h:'Gross',cls:'num'},{h:'Net Salary',cls:'num'}]:[]),{h:'Signature',w:'90px'}],
   rows:ctx.employees.map((e,i)=>{const s=ctx.salaries.get(e.id);return [i+1,e.paycode,e.name,e.department,hhmm(otMinutes(ctx,e)),...(withSalary?[n2(s?.gross),n2(s?.net)]:[]),''];})});},
@@ -117,7 +120,7 @@ export const bankConfig:ReportConfig={period:'month',filters:[...SAL_FILTERS],pa
 // Reports › Payslip: the original's "Form X (Rule 26)" slip. Rate of a head = the rate saved with the salary, else the rate of the
 // original's saved month (imported salaries), else the employee's current rate (Salary rates, tbsal). Earnings exclude arrears.
 const OT='O.T. Amount';
-type Lang='en'|'hi';
+type Lang='en'|'hi'|'bi';
 type SlipInput={e:Employee;month:string;s:SalarySnapshot;a?:AttendanceMonth;orig?:OriginalSlip;rates?:Map<string,number>};
 const CAPTIONS={
  en:{paycode:'Paycode',card:'Card NO.',name:'Emp. Name',father:'E.F/H Name',desig:'Designation',dept:'Department',form:'Form X',rule:'(Rule 26)',title:(m:string)=>`Payslip for the month of ${m}`,pf:'PF No.',esi:'ESIC No.',doj:'DOJ',bank:'B.A/c No.',
@@ -126,9 +129,12 @@ const CAPTIONS={
  hi:{paycode:'पे कोड',card:'कार्ड नं.',name:'कर्मचारी का नाम',father:'पिता/पति का नाम',desig:'पद',dept:'विभाग',form:'प्रपत्र X',rule:'(नियम 26)',title:(m:string)=>`वेतन पर्ची माह ${m}`,pf:'पी.एफ. नं.',esi:'ई.एस.आई.सी. नं.',doj:'कार्यग्रहण तिथि',bank:'बैंक खाता नं.',
   attn:'उपस्थिति विवरण',avl:'लिया',bal:'शेष',rate:'वेतन/मजदूरी दर',earn:'अर्जित वेतन',arrear:'बकाया',ded:'कटौती',net:'शुद्ध वेतन',ot:'ओ.टी. घंटे/राशि',paid:'भुगतान दिवस',totRate:'कुल दर',
   words:(w:string)=>`रु. ${w} मात्र`,auth:'अधिकृत हस्ताक्षरकर्ता',sign:'कर्मचारी के हस्ताक्षर',note:'यह कंप्यूटर द्वारा बनाई गई वेतन पर्ची है। इस पर हस्ताक्षर की आवश्यकता नहीं है।'}};
+// Bilingual slip: every caption in English and Hindi (stacked); written as one object so a caption added to both languages shows up here by itself.
+const both=(a:unknown,b:unknown):unknown=>typeof a==='function'?(...x:unknown[])=>`${(a as (...y:unknown[])=>string)(...x)}\n${(b as (...y:unknown[])=>string)(...x)}`:`${a}\n${b}`;
+const BILINGUAL=Object.fromEntries(Object.keys(CAPTIONS.en).map(k=>[k,both((CAPTIONS.en as Record<string,unknown>)[k],(CAPTIONS.hi as Record<string,unknown>)[k])])) as unknown as typeof CAPTIONS.en;
 const HINDI:Record<string,string>={WD:'कार्य दिवस',WO:'साप्ताहिक अवकाश',HDD:'छुट्टी',EL:'अर्जित अवकाश',CL:'आकस्मिक अवकाश',SL:'बीमारी अवकाश',CO:'प्रतिपूरक अवकाश',OL:'अन्य अवकाश',AB:'अनुपस्थित',
  HRA:'मकान किराया भत्ता','CONV.':'वाहन भत्ता','OTHER ALLOW.':'अन्य भत्ता',PHONE:'फोन भत्ता',MEDICAL:'चिकित्सा भत्ता',PF:'भविष्य निधि',ESI:'ई.एस.आई.',VPF:'वी.पी.एफ.',LOAN:'ऋण',ADVANCE:'अग्रिम',TDS:'टी.डी.एस.',OTHERS:'अन्य'};
-const say=(lang:Lang,label:string)=>lang==='hi'?HINDI[label.trim().toUpperCase()]||label:label;
+const say=(lang:Lang,label:string)=>lang==='hi'?HINDI[label.trim().toUpperCase()]||label:lang==='bi'&&HINDI[label.trim().toUpperCase()]?`${label}\n${HINDI[label.trim().toUpperCase()]}`:label;
 const halves=(a:AttendanceMonth|undefined,codes:string[])=>(a?.days||[]).reduce((s,d)=>s+(codes.includes(d.first)?0.5:0)+(codes.includes(d.second)?0.5:0),0);
 // Avl. = days of the month (P.Day totals, else counted from the day marks); Bal. = leave balance of the month's leave ledger.
 // A line with nothing to show stays blank; otherwise a zero prints as '-' (WD 22.5 / -, CL - / 3.0 in the original).
@@ -138,13 +144,13 @@ function attnRows(a:AttendanceMonth|undefined){const t=a?.totals;const tot=(v:nu
   ['SL',halves(a,['SL']),bal('SL')],['CO',halves(a,['CO']),bal('CO')],['OL',halves(a,['PL','MT','SP']),bal('PL','MT')],['AB',tot(t?.absent,['A','LWP']),null]];
  return rows.map(([code,avl,b])=>!avl&&!b?{code,avl:'',bal:''}:{code,avl:avl?avl.toFixed(1):'-',bal:b?b.toFixed(1):'-'});}
 function FormXSlip({ctx,d,lang}:{ctx:ReportContext;d:SlipInput;lang:Lang}){
- const t=CAPTIONS[lang];const {e,s}=d;const x=extraOf(ctx,e);const z=(v:number|null|undefined)=>v?n2(v):'';
+ const t=lang==='bi'?BILINGUAL:CAPTIONS[lang];const {e,s}=d;const x=extraOf(ctx,e);const z=(v:number|null|undefined)=>v?n2(v):'';
  const lines=s.earnings.filter(l=>l.label!==OT).map(l=>{const o=d.orig?.heads.find(h=>h.label===l.label);const arrear=l.arrear??o?.arrear??0;
   return {label:l.label,rate:l.rate??o?.rate??d.rates?.get(l.label)??0,earn:l.arrear!=null?(l.amount??0)-l.arrear:o?o.earn:(l.amount??0)-arrear,arrear};});
  const otHrs=s.otHours??d.orig?.otHours??0,otAmt=s.otAmount??s.earnings.find(l=>l.label===OT)?.amount??d.orig?.otAmount??0;
  const attn=attnRows(d.a);const n=Math.max(attn.length,lines.length+1,s.deductions.length);
  const tot={rate:sum(lines.map(l=>l.rate)),earn:sum(lines.map(l=>l.earn))+(otAmt||0),arrear:sum(lines.map(l=>l.arrear)),ded:s.totalDeductions??sum(s.deductions.map(v=>v.amount))};
- return <div className={'ps-slip'+(lang==='hi'?' ps-hi':'')}>
+ return <div className={'ps-slip'+(lang==='hi'?' ps-hi':lang==='bi'?' ps-hi ps-bi':'')}>
   <div className="ps-head">
    <div className="ps-kv"><b>{t.paycode}</b><span>: {e.paycode}</span><b>{t.card}</b><span>: {e.cardNo}</span><b>{t.name}</b><span>: {e.name}</span><b>{t.father}</b><span>: {e.fatherName}</span><b>{t.desig}</b><span>: {e.designation}</span><b>{t.dept}</b><span>: {e.department}</span></div>
    <div className="ps-centre"><div className="ps-co">{ctx.company.name}</div>{ctx.company.address&&<div>{ctx.company.address}</div>}<div className="ps-form">{t.form}</div><div>{t.rule}</div><div className="ps-month">{t.title(monthLabel(d.month))}</div></div>
@@ -182,15 +188,36 @@ function RangeSlips({ctx,e,months}:{ctx:ReportContext;e:Employee;months:string[]
  const items=months.flatMap((m,k)=>{const s=sal[k].data?.salaries.find(v=>v.employeeId===e.id);return s?[{m,s,a:att[k].data?.attendance||undefined}]:[];});
  if(!items.length)return <p>No salary saved for {e.name} ({e.paycode}) from {monthLabel(months[0])} to {monthLabel(months[months.length-1])}.</p>;
  return <>{items.map((it,i)=><div key={it.m}>{i>0&&<div className="rpt-cut"/>}<FormXSlip ctx={ctx} lang="en" d={{e,month:it.m,s:it.s,a:it.a,orig:src.orig(it.m,e),rates:src.rates(e)}}/></div>)}</>;}
-const formXPages=(lang:Lang)=>(ctx:ReportContext):ReportPage[]=>{const rows=rowsOf(ctx);if(!rows.length)throw new Error(`No salary saved for ${monthLabel(ctx.month)} for the ticked employees.`);
- return chunk(rows,2).map((group,p)=>({key:`ps${lang}${p}`,orientation:'portrait',trees:group.map(r=>r.e.name),node:<MonthSlips ctx={ctx} items={group} lang={lang}/>}));};
+// Reports > Payslip > Payslip (Monthly Salary Sheet): the slip of the employee's row in the Monthly Salary Sheets (same figures: basic, extras, advance, late, PF / ESI, net).
+function SheetSlipView({ctx,e,d,month}:{ctx:ReportContext;e:Employee;d:SheetSlipData;month:string}){
+ const x=extraOf(ctx,e),n=Math.max(d.earnings.length,d.deductions.length);const z=(v:number|null|undefined)=>v?n2(v):'';
+ return <div className="ps-slip">
+  <div className="ps-head">
+   <div className="ps-kv"><b>Paycode</b><span>: {e.paycode}</span><b>Card NO.</b><span>: {e.cardNo}</span><b>Emp. Name</b><span>: {e.name}</span><b>E.F/H Name</b><span>: {e.fatherName}</span><b>Designation</b><span>: {e.designation}</span><b>Department</b><span>: {e.department}</span></div>
+   <div className="ps-centre"><div className="ps-co">{ctx.company.name}</div>{ctx.company.address&&<div>{ctx.company.address}</div>}<div className="ps-month">Pay Slip for the month of {monthLabel(month)}</div></div>
+   <div className="ps-kv ps-right"><b>PF No.</b><span>: {x?.pfNo||''}</span><b>ESIC No.</b><span>: {x?.esiNo||''}</span><b>DOJ</b><span>: {dMonY(e.doj)}</span><b>B.A/c No.</b><span>: {e.accountNo}</span></div>
+  </div>
+  <table className="ps-table"><thead><tr><th>Earnings</th><th className="num">Days / Qty</th><th className="num">Rate</th><th className="num">Amount</th><th>Deductions</th><th className="num">Qty</th><th className="num">Amount</th></tr></thead>
+   <tbody>{Array.from({length:n},(_,i)=>{const a=d.earnings[i],b=d.deductions[i];return <tr key={i}><td>{a?.label}</td><td className="num">{a?.qty?String(a.qty):''}</td><td className="num">{a&&i===0?z(d.rate):''}</td><td className="num">{a?z(a.amount):''}</td><td>{b?.label}</td><td className="num">{b?.qty?String(b.qty):''}</td><td className="num">{b?z(b.amount):''}</td></tr>;})}
+    <tr className="ps-tot"><td>Total Earnings</td><td/><td/><td className="num">{n2(d.total)}</td><td>Total Deductions</td><td/><td className="num">{n2(d.deduction)}</td></tr>
+    <tr className="ps-tot"><td colSpan={3}>Net Salary</td><td className="num"><b>{n2(d.net)}</b></td><td colSpan={3}/></tr></tbody></table>
+  <p className="ps-hours">Paid days: {d.days}</p><div className="ps-words">{`Rs. ${upperWords(d.net)} Only`}</div>
+  <div className="ps-foot"><span>Authorised Signatory</span><span>Employee's Signature</span><span className="ps-note">This is Computer generated Pay Slip.It does not require Signature.</span></div>
+ </div>;}
+function sheetSlipPages(ctx:ReportContext):ReportPage[]{
+ const items=ctx.employees.flatMap(e=>{const hit=ctx.sheets?.get(bareCard(e.cardNo||''))||ctx.sheets?.get(bareCard(e.paycode));const d=hit&&sheetSlip(hit.templateId,hit.values);return d?[{e,d}]:[];});
+ if(!items.length)throw new Error(`No row of the Monthly Salary Sheets of ${monthLabel(ctx.month)} for the ticked employees (they are in Unit-2, Ware House, Training or KISHOR). Open Reports > Monthly Salary Sheets to check the month.`);
+ return chunk(items,2).map((group,p)=>({key:'pss'+p,orientation:'portrait' as const,trees:group.map(r=>r.e.name),node:<>{group.map((r,i)=><div key={r.e.id}>{i>0&&<div className="rpt-cut"/>}<SheetSlipView ctx={ctx} e={r.e} d={r.d} month={ctx.month}/></div>)}</>}));}const formXPages=(lang:Lang)=>(ctx:ReportContext):ReportPage[]=>{const rows=rowsOf(ctx);if(!rows.length)throw new Error(`No salary saved for ${monthLabel(ctx.month)} for the ticked employees.`);
+ return chunk(rows,lang==='bi'?1:2).map((group,p)=>({key:`ps${lang}${p}`,orientation:'portrait',trees:group.map(r=>r.e.name),node:<MonthSlips ctx={ctx} items={group} lang={lang}/>}));};
 function rangePages(ctx:ReportContext):ReportPage[]{const {fromMonth='',toMonth=''}=ctx.options.fields;if(!fromMonth||!toMonth||fromMonth>toMonth)throw new Error('Choose a From Month on or before the To Month.');
  if(ctx.employees.length>10)throw new Error('Individual From -To Month prints the slips of one employee: tick only that employee (at most 10).');
  const months=monthsBetween(fromMonth,toMonth);return ctx.employees.map(e=>({key:'pr'+e.id,orientation:'portrait',tree:e.name,node:<RangeSlips ctx={ctx} e={e} months={months}/>}));}
 export const payslipConfig:ReportConfig={period:'month',filters:[...SAL_FILTERS],withLeft:true,confirm:'Please Check Proper Address',
- fields:[{key:'fromMonth',label:'From Month',kind:'select',place:'middle',default:'2026-04',options:fyMonths},{key:'toMonth',label:'To Month',kind:'select',place:'middle',default:'2026-09',options:fyMonths}],options:[
- {value:'english',label:'Payslip(English)',needs:['salaries','attendance'],build:formXPages('en')},
- {value:'hindi',label:'Payslip(Hindi)',needs:['salaries','attendance'],build:formXPages('hi')},
+ fields:[{key:'fromMonth',label:'From Month',kind:'select',place:'middle',default:fyStart().slice(0,7),options:fyMonths},{key:'toMonth',label:'To Month',kind:'select',place:'middle',default:thisMonth(),options:fyMonths}],options:[
+ {value:'english',label:'Payslip(English)',needs:['salaries','attendance'],build:formXPages('en'),calcSalaries:true},
+ {value:'hindi',label:'Payslip(Hindi)',needs:['salaries','attendance'],build:formXPages('hi'),calcSalaries:true},
+ {value:'bilingual',label:'Payslip(English + Hindi)',note:'One slip on one page, every caption in English and Hindi.',needs:['salaries','attendance'],build:formXPages('bi'),calcSalaries:true},
+ {value:'monthsheet',label:'Payslip (Monthly Salary Sheet)',note:"The slip of the employee's row in the Monthly Salary Sheets: the same basic, extras, advance, late, PF / ESI and net as the sheet.",needs:['sheets'],build:sheetSlipPages},
  {value:'individual',label:'Individual From -To Month',note:'Prints the slips of every saved month from From Month to To Month for the ticked employee.',build:rangePages}]};
 
 // P.F. / E.S.I. detail from the saved salary: recorded deductions only; no contribution is calculated.
@@ -206,3 +233,61 @@ function statutory(kind:'PF'|'ESI'):ReportConfig{
 }
 export const pfConfig=statutory('PF');
 export const esiConfig=statutory('ESI');
+
+// Reports > Salary Sheet/Salary Register > Salary Register (original format): the original software's register, four employees to a landscape page.
+const CR_PER_PAGE=4,CR_DED=['PF','ESI','VPF','LOAN','ADVANCE','TDS','OTHERS'];
+const crz=(v:number|null|undefined)=>v?n2(v):'';
+const crUp=(s:string)=>s.trim().toUpperCase();
+type CrLine={label:string;rate:number;earn:number;arrear:number};
+type CrBlock={sno?:string|number;grand?:boolean;e:Employee;pf:string;esi:string;a:AttendanceMonth|undefined;lines:CrLine[];otHrs:number;otAmt:number;ded:number[];totalDed:number;paid:number;net:number;totalEarn:number};
+function crBlock(ctx:ReportContext,r:Row,src:ReturnType<typeof useSlipSources>,heads:string[]):CrBlock{
+ const {e,s}=r;const orig=src.orig(ctx.month,e),rates=src.rates(e),x=extraOf(ctx,e);
+ const own=s.earnings.filter(l=>l.label!==OT).map(l=>{const o=orig?.heads.find(h=>h.label===l.label);const arrear=l.arrear??o?.arrear??0;
+  return {label:l.label,rate:l.rate??o?.rate??rates?.get(l.label)??0,earn:l.arrear!=null?(l.amount??0)-l.arrear:o?o.earn:(l.amount??0)-arrear,arrear};});
+ const lines=heads.map(h=>own.find(l=>crUp(l.label)===crUp(h))||{label:h,rate:0,earn:0,arrear:0});
+ const otHrs=s.otHours??orig?.otHours??0,otAmt=s.otAmount??s.earnings.find(l=>l.label===OT)?.amount??orig?.otAmount??0;
+ const ded=CR_DED.map(()=>0);for(const d of s.deductions){const i=CR_DED.indexOf(crUp(d.label));ded[i>=0&&i<CR_DED.length-1?i:CR_DED.length-1]+=d.amount??0;}
+ const totalDed=s.totalDeductions??sum(ded);
+ return {e,pf:x?.pfNo||'',esi:x?.esiNo||'',a:ctx.attendance.get(e.id),lines,otHrs,otAmt,ded,totalDed,paid:s.payableDays??0,net:s.net??0,totalEarn:sum(lines.map(l=>l.earn))+(otAmt||0)};}
+function CrAttn({a,paid}:{a:AttendanceMonth|undefined;paid:number|null}){
+ const t=attnRows(a);const get=(c:string)=>{const v=t.find(r=>r.code===c)?.avl;return v&&v!=='-'?String(v):'';};const h=(codes:string[])=>{const v=halves(a,codes);return v?v.toFixed(1):'';};
+ const left:[string,string][]=[['EL',h(['EL'])],['CL',h(['CL'])],['SL',h(['SL'])],['CO',h(['CO'])],['MT',h(['MT'])]];
+ const right:[string,string][]=[['WD',get('WD')],['WO',get('WO')],['HD',get('HDD')],['LO',h(['LO'])],['AB',get('AB')]];
+ return <div className="scr-attn">{left.map(([c,v],i)=><div className="scr-l" key={c}><span className="a">{c}</span><span className="v1">{v&&i===0?v:''}</span><span className="b">{right[i][0]}</span><span className="v2">{right[i][1]}</span></div>)}<div className="scr-l scr-pd"><span>P.days</span><span className="v2">{paid?paid.toFixed(1):''}</span></div></div>;}
+function CrRow({b,lines}:{b:CrBlock;lines:number}){
+ const e=b.e;const pad=<>{Array.from({length:Math.max(0,lines-b.lines.length)},(_,i)=><div className="scr-l" key={'p'+i}>&nbsp;</div>)}</>;
+ return <div className="scr-block">
+  <div className="scr-c scr-c1"><div className="scr-l ctr small">{e.paycode}</div><div className="scr-l ctr">{e.cardNo}</div><div className="scr-l ctr">{e.doj?dMonY(e.doj):''}</div><div className="scr-l">&nbsp;</div><div className="scr-l ctr small">{b.sno??''}</div></div>
+  <div className="scr-c scr-c2"><div className="scr-l">{e.name}</div>{!b.grand&&<><div className="scr-l">{e.fatherName}</div><div className="scr-l">{e.designation}</div><div className="scr-l">{e.department}</div><div className="scr-l">PF No. <span className="x">{b.pf}</span></div><div className="scr-l">ESIC No. <span className="x">{b.esi}</span></div><div className="scr-l">B.A/c No. <span className="x">{e.accountNo}</span></div></>}</div>
+  <div className="scr-c scr-c3">{!b.grand&&<CrAttn a={b.a} paid={b.paid}/>}<div className="scr-tot"><span>Total</span></div></div>
+  <div className="scr-c scr-c4">{b.lines.map(l=><div className="scr-l scr-split" key={l.label}><span>{l.label}</span><span>{crz(l.rate)}</span></div>)}{pad}<div className="scr-tot scr-split"><span/><span>{n2(sum(b.lines.map(l=>l.rate)))}</span></div></div>
+  <div className="scr-c scr-c5">{b.lines.map(l=><div className="scr-l num" key={l.label}>{crz(l.earn)}</div>)}{pad}<div className="scr-tot num">{n2(sum(b.lines.map(l=>l.earn)))}</div></div>
+  <div className="scr-c scr-c6">{b.lines.map(l=><div className="scr-l num" key={l.label}>{crz(l.arrear)}</div>)}{pad}<div className="scr-tot num">{crz(sum(b.lines.map(l=>l.arrear)))}</div></div>
+  <div className="scr-c scr-c7"><div className="scr-l num">{crz(b.otHrs)}</div><div className="scr-l">&nbsp;</div><div className="scr-l">&nbsp;</div><div className="scr-l">&nbsp;</div><div className="scr-l num">{crz(b.otAmt)}</div>{pad}<div className="scr-tot"/></div>
+  <div className="scr-c scr-c8">{Array.from({length:lines},(_,i)=><div className="scr-l" key={i}>&nbsp;</div>)}<div className="scr-tot num">{b.totalEarn?String(Math.round(b.totalEarn)):''}</div></div>
+  <div className="scr-c scr-c9">{CR_DED.map((d,i)=><div className="scr-l scr-split" key={d}><span>{d}</span><span>{crz(b.ded[i])}</span></div>)}{Array.from({length:Math.max(0,lines-CR_DED.length)},(_,i)=><div className="scr-l" key={'q'+i}>&nbsp;</div>)}<div className="scr-tot num">{n2(b.totalDed)}</div></div>
+  <div className="scr-c scr-c10"><div className="scr-l">&nbsp;</div><div className="scr-l num">{crz(b.net)}</div>{Array.from({length:Math.max(0,lines-2)},(_,i)=><div className="scr-l" key={i}>&nbsp;</div>)}<div className="scr-tot num"><b>{n2(b.net)}</b></div></div>
+  <div className="scr-c scr-c11"/>
+ </div>;}
+function CrystalPage({ctx,all,items,first,page,pages,grand}:{ctx:ReportContext;all:Row[];items:Row[];first:number;page:number;pages:number;grand:boolean}){
+ const src=useSlipSources(ctx.dataset,[ctx.month]);const earn=useQuery(masterQuery(ctx.dataset,'tbearn'));
+ if(src.pending||earn.isPending)return <p className="rpt-loading">Loading the salary rates and original slips…</p>;
+ if(src.error)return <p>The salary rates or original slips could not be loaded: {src.error.message}</p>;
+ const names=[...(earn.data?.rows||[])].sort((a,b)=>Number(trimCell(a.values.ern_code))-Number(trimCell(b.values.ern_code))).map(r=>trimCell(r.values.ern_name)).filter(Boolean);
+ const heads=[...names];for(const r of all)for(const l of r.s.earnings)if(l.label!==OT&&!heads.some(h=>crUp(h)===crUp(l.label)))heads.push(l.label);
+ const lines=Math.max(heads.length,CR_DED.length);const blocks=items.map((r,i)=>({...crBlock(ctx,r,src,heads),sno:first+i+1}));
+ let total:CrBlock|undefined;
+ if(grand){const bl=all.map(r=>crBlock(ctx,r,src,heads));total={grand:true,e:{...bl[0].e,paycode:'',cardNo:'',doj:'',name:'Grand Total',fatherName:'',designation:'',department:'',accountNo:''} as Employee,pf:'',esi:'',a:undefined,lines:heads.map((h,k)=>({label:h,rate:sum(bl.map(b=>b.lines[k].rate)),earn:sum(bl.map(b=>b.lines[k].earn)),arrear:sum(bl.map(b=>b.lines[k].arrear))})),otHrs:sum(bl.map(b=>b.otHrs)),otAmt:sum(bl.map(b=>b.otAmt)),ded:CR_DED.map((_,k)=>sum(bl.map(b=>b.ded[k]))),totalDed:sum(bl.map(b=>b.totalDed)),paid:sum(bl.map(b=>b.paid)),net:sum(bl.map(b=>b.net)),totalEarn:sum(bl.map(b=>b.totalEarn))};}
+ return <div className="scr">
+  <div className="scr-title"><div><div className="scr-co">{ctx.company.name}</div>{ctx.company.address&&<div className="scr-addr">{ctx.company.address}</div>}</div><div className="scr-pg">Page {page} of {pages}</div></div>
+  <div className="scr-sub"><span>Salary for the month of {monthTitle(ctx.month)}</span><span>Print Date&nbsp;&nbsp;&nbsp;&nbsp;{ctx.printDate?dMonYSlash(ctx.printDate):''}</span></div>
+  <div className="scr-head">{[['Paycode','Card NO.','DOJ','Sno.'],['Employee Name','Employee F/H Name','Designation','Department'],['Attendance','Detail'],['Salary/Wage','Rate'],['Earnings'],['Arrears'],['Ot.hrs','Ot Amt.'],['Total','Earnings'],['Deductions'],['Net','Payable'],['Signature of','employee/','Remarks']].map((t,i)=><div key={i} className={'scr-h scr-c'+(i+1)}>{t.map(x=><div key={x}>{x}</div>)}</div>)}</div>
+  {blocks.map(b=><CrRow key={b.e.id} b={b} lines={lines}/>)}
+  {total&&<CrRow b={total} lines={lines}/>}
+ </div>;}
+function crystalPages(ctx:ReportContext):ReportPage[]{
+ const rows=rowsOf(ctx);if(!rows.length)throw new Error(`No salary saved for ${monthLabel(ctx.month)} for the ticked employees.`);
+ const groups=chunk(rows,CR_PER_PAGE);const grandAlone=groups[groups.length-1].length===CR_PER_PAGE;const pages=groups.length+(grandAlone?1:0);
+ const out:ReportPage[]=groups.map((g,p)=>({key:'cr'+p,orientation:'landscape',trees:g.map(r=>r.e.name),node:<CrystalPage ctx={ctx} all={rows} items={g} first={p*CR_PER_PAGE} page={p+1} pages={pages} grand={!grandAlone&&p===groups.length-1}/>}));
+ if(grandAlone)out.push({key:'crg',orientation:'landscape',tree:'Grand Total',node:<CrystalPage ctx={ctx} all={rows} items={[]} first={rows.length} page={pages} pages={pages} grand/>});
+ return out;}

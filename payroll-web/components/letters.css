@@ -1,0 +1,34 @@
+/* Transaction > Letters: form on the left, the letter as it is printed on the right */
+.lt-grid{display:grid;grid-template-columns:minmax(300px,420px) 1fr;gap:16px;align-items:start}
+.lt-form{display:grid;grid-template-columns:1fr 1fr;gap:8px 10px;align-content:start}
+.lt-form label{display:flex;flex-direction:column;gap:2px;font-size:.78rem;font-weight:600;min-width:0}
+.lt-form .lt-wide{grid-column:1/-1}
+.lt-form textarea.to-input{width:100%;font:inherit;resize:vertical}
+.lt-form input.to-input{width:100%}
+.lt-texts{border:1px solid #c5ced6;border-radius:4px;padding:6px 8px}
+.lt-texts summary{cursor:pointer;font-weight:600;font-size:.8rem}
+.lt-texts label{margin-top:6px}
+.lt-actions{display:flex;gap:8px;flex-wrap:wrap}
+.lt-preview{overflow:auto;max-height:calc(100vh - 190px);background:#e9edf1;padding:12px;border-radius:4px}
+.lt-scale{background:#fff;box-shadow:0 1px 6px rgba(0,0,0,.25);margin:0 auto;box-sizing:border-box;color:#000;zoom:.9}
+.lt-paper{color:#000}
+.lt-table{display:grid;grid-template-columns:6480fr 3125fr;gap:8pt;margin-bottom:10pt}
+.lt-print-root{display:none}
+@media (max-width:900px){.lt-grid{grid-template-columns:1fr}.lt-preview{max-height:none}}
+@media print{
+ body:has(>.lt-print-root)>*:not(.lt-print-root){display:none!important}   /* only while a letter is printed: this file is global and must not hide the print area of the reports / PF forms */
+ .lt-print-root{display:block!important}
+ .lt-print-root .lt-paper{padding:0;box-shadow:none}
+}
+.lt-part{margin-top:8px;padding-top:6px;border-top:1px dashed #d4dbe2}
+.lt-part.is-gone{opacity:.55}
+.lt-extra{margin:6px 0 0 14px;padding-left:8px;border-left:3px solid #9fb6c9}
+.lt-rowbtn{display:flex;gap:6px;flex-wrap:wrap;margin:3px 0}
+.lt-rowbtn .to-btn{padding:1px 8px;font-size:.72rem}
+.lt-preview{position:sticky;top:8px;align-self:start}
+
+.lt-lang{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:6px 0 10px}
+.hb-sug{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin:3px 0 0}
+.hb-sug button{border:1px solid #9ab;border-radius:4px;background:#f3f7fb;padding:2px 8px;font-size:.95rem;cursor:pointer}
+.hb-sug button.is-on{background:#1f6f8b;color:#fff;border-color:#1f6f8b}
+.hb-help{font-size:.72rem;opacity:.65;margin-left:6px}

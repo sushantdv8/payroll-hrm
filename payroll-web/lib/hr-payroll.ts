@@ -2,7 +2,7 @@ import type {HrRecord,HrSettings} from './hrm';
 import {annualTax,minutesValue,defaultHrSettings} from './hrm';
 import type {AttendanceMonth,Employee} from './payroll';
 import type {EngineResult} from './salary-engine';
-import {loanOutstanding} from './hr-loan';
+import {loanInstallment} from './hr-loan';
 export type HrPayrollContext={settings:HrSettings;records:HrRecord[]};
 export type HrPayrollExtras={workingHours:number;basePayHours:number;paidLeaveHours:number;shortHours:number;lateHours:number;earlyHours:number;requiredHours:number;loanRecoveries:{id:string;amount:number;head:string}[];expenseIds:string[];employerPF:number;employerESI:number;pendingApproval:boolean};
 export function effectiveRevision(records:HrRecord[],employeeId:string,month:string){return records.filter(r=>r.module==='revision'&&r.employeeId===employeeId&&r.status==='approved'&&String(r.data.effectiveDate)<=month+'-31').sort((a,b)=>String(b.data.effectiveDate).localeCompare(String(a.data.effectiveDate))||b.updatedAt.localeCompare(a.updatedAt))[0];}
@@ -22,9 +22,16 @@ export function applyHrPayroll(result:EngineResult,e:Employee,a:AttendanceMonth|
   if(settings.shortDeduction==='hourly'&&settings.deductionPriority==='short')put('deductions','SHORT HOURS',chargeable*hourly);
   else {if(settings.lateDeduction==='hourly')put('deductions','LATE HOURS',lateHours*hourly);if(settings.earlyDeduction==='hourly')put('deductions','EARLY HOURS',earlyHours*hourly);}
  }
- const loanRecoveries:{id:string;amount:number;head:string}[]=[];for(const r of approved.filter(r=>r.module==='loan'&&String(r.data.startMonth)<=month)){const remaining=loanOutstanding(r,records,month);const amount=Math.min(remaining,Number(r.data.emi||0));if(amount>0)loanRecoveries.push({id:r.id,amount,head:r.data.kind==='Advance'?'ADVANCE':'LOAN'});}
+ const loanRecoveries:{id:string;amount:number;head:string}[]=[];for(const r of approved.filter(r=>r.module==='loan'&&String(r.data.startMonth)<=month)){const amount=loanInstallment(r,records,month);if(amount>0)loanRecoveries.push({id:r.id,amount,head:r.data.kind==='Advance'?'ADVANCE':'LOAN'});}
  for(const head of ['LOAN','ADVANCE']){const items=loanRecoveries.filter(p=>p.head===head);if(items.length||approved.some(r=>r.module==='loan'&&(r.data.kind==='Advance'?'ADVANCE':'LOAN')===head))put('deductions',head,items.reduce((s,p)=>s+p.amount,0));}
  const bonuses=approved.filter(r=>r.module==='bonus'&&ofMonth(r));for(const head of new Set(bonuses.map(r=>String(r.data.head))))put('earnings',head,(result.earnings.find(h=>h.label.toUpperCase()===head.toUpperCase())?.amount||0)+bonuses.filter(r=>r.data.head===head).reduce((s,r)=>s+Number(r.data.amount||0),0));
+ // Manual monthly entries (HR > Incentive / Room Rent / Advance (Manual)), saved straight away. Incentive is an earning; room rent and the manual advance are deducted. put() replaces a label, so what is already there (a loan advance) is added to.
+ const manualTotal=(module:string)=>approved.filter(r=>r.module===module&&ofMonth(r)).reduce((s,r)=>s+Number(r.data.amount||0),0);
+ const labelAmount=(kind:'earnings'|'deductions',label:string)=>result[kind].find(h=>h.label.toUpperCase()===label)?.amount||0;
+ // A salary that is prepared again feeds its saved deductions back in (otherDeductions), so the entries REPLACE what the label holds (the loan part of ADVANCE is kept apart) - never added on top of it.
+ const incentive=manualTotal('incentive');if(incentive)put('earnings','INCENTIVE',labelAmount('earnings','INCENTIVE')+incentive);
+ const roomRent=manualTotal('room-rent');if(roomRent)put('deductions','ROOM RENT',roomRent);
+ const advance=manualTotal('advance-manual');if(advance)put('deductions','ADVANCE',loanRecoveries.filter(p=>p.head==='ADVANCE').reduce((s,p)=>s+p.amount,0)+advance);
  const expenses=own.filter(r=>r.module==='expenses'&&['approved','paid'].includes(r.status)&&r.data.method==='Payroll'&&ofMonth(r));if(expenses.length)put('earnings','REIMBURSEMENT',expenses.reduce((s,r)=>s+Number(r.data.amount||0),0));
  if(settings.tdsMode==='slabs'){const taxable=result.earnings.filter(h=>h.label!=='REIMBURSEMENT').reduce((s,h)=>s+h.amount,0);put('deductions','TDS',Math.round(annualTax(taxable*12,settings)/12));}
  result.gross=Math.round(result.earnings.reduce((s,h)=>s+h.amount,0)*100)/100;result.totalDeductions=Math.round(result.deductions.reduce((s,h)=>s+h.amount,0)*100)/100;result.net=Math.round((result.gross-result.totalDeductions)*100)/100;

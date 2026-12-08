@@ -1,4 +1,6 @@
-'use client';
+﻿'use client';
+import {searcher,employeeFields,type SearchHay,type SearchText} from '@/lib/smart-search';
+import {TickChips,FoundActions,addTerms,matchTerms} from './tick-chips';
 import {useMemo,useRef,useState,type ReactNode} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {toast} from 'sonner';
@@ -6,7 +8,8 @@ import type {Employee} from '@/lib/payroll';
 import type {SalarySnapshot} from '@/lib/backup';
 import {trimCell,type MasterRow,type MasterValues} from '@/lib/masters';
 import {exportExcel,requestJson} from '@/lib/client-api';
-import {dmy,fyMonths} from '@/lib/report-utils';
+import {dmy,fyMonths,monthLabel} from '@/lib/report-utils';
+import {datasetYear} from '@/lib/dataset-year';
 import {Dialog,DialogContent,DialogDescription,DialogHeader,DialogTitle} from '@/components/ui/dialog';
 import {Button} from '@/components/ui/button';
 import {ErrorMessage} from './payroll-controls';
@@ -14,6 +17,7 @@ import {ReportForm,type FilterKey,type ReportConfig,type ReportContext,type Repo
 import {n2,nz,tablePages} from './reports/report-parts';
 import './reports/reports.css';
 import './bonus-reports.css';
+import {MonthRangePicker} from './date-range-picker';
 
 // tbbon keeps one set of columns per month: 4..15 = Apr-2026..Mar-2027 (the original's month_no, = fyMonths index + 1).
 const MONTHS=Array.from({length:12},(_,k)=>k+4);
@@ -29,7 +33,9 @@ type Params=Record<FieldKey,number>&{net:boolean;from:number;to:number};
 const ALL_FILTERS:FilterKey[]=['company','subCompany','location','dhead','department','designation','category','salaryGrade','leaveGrade','shift'];
 const NOTHING='No bonus has been processed or saved yet. Press Process on the Bonus calculation tab first.';
 
-const mValue=(k:number)=>fyMonths[k-1].value;const mLabel=(k:number)=>fyMonths[k-1].label;
+// The twelve months of the company's year (dataset year Jan ... Dec+3): set on each render of BonusReports from its dataset.
+let fy=fyMonths;const setFy=(dataset:string)=>{const y=datasetYear(dataset);fy=Array.from({length:15},(_,k)=>{const d=new Date(Date.UTC(y,k,1));const value=`${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,'0')}`;return {value,label:monthLabel(value)};});};
+const mValue=(k:number)=>fy[k-1].value;const mLabel=(k:number)=>fy[k-1].label;
 const span=(d:BonusData)=>MONTHS.filter(k=>k>=d.from&&k<=d.to);
 const sum=(r:BonusRow,p:Part)=>MONTHS.reduce((s,k)=>s+(r.months[k]?.[p]||0),0);
 const r2=(v:number)=>Math.round(v*100)/100;
@@ -127,6 +133,7 @@ function exportRows(d:BonusData,list:Item[]){const ks=span(d);const names:[Part,
   ...list.map(({e,r})=>[e.paycode,e.cardNo,e.name,e.fatherName,e.department,e.designation,...ks.flatMap(k=>names.map(([p])=>r2(r.months[k]?.[p]||0))),...names.map(([p])=>r2(sum(r,p))),r.bonp,r.exgp,r2(sum(r,'bon')+sum(r,'exg'))])];}
 
 export function BonusReports({dataset,employees,companyName,onClose}:{dataset:string;employees:Employee[];companyName:string;onClose:()=>void}){
+  setFy(dataset);
  const client=useQueryClient();const formRef=useRef<HTMLDivElement>(null);
  const [tab,setTab]=useState<'calc'|'form'>('calc');const [values,setValues]=useState<Partial<Record<FieldKey,string>>>({});const [net,setNet]=useState(false);const [from,setFrom]=useState(4);const [to,setTo]=useState(15);
  const [result,setResult]=useState<BonusData|null>(null);const [status,setStatus]=useState('');const [error,setError]=useState('');const [busy,setBusy]=useState(false);const [generated,setGenerated]=useState(false);
@@ -140,7 +147,10 @@ export function BonusReports({dataset,employees,companyName,onClose}:{dataset:st
  const prefill=useMemo<Partial<Record<FieldKey,string>>>(()=>({bonusPct:common(savedQuery.data?.rows,'bonp'),exgPct:common(savedQuery.data?.rows,'exgp')}),[savedQuery.data]);
  const value=(k:FieldKey)=>values[k]??prefill[k]??FIELDS.find(f=>f[0]===k)![2];
  const resultList=useMemo(()=>result?employees.filter(e=>result.rows.has(e.id)).sort((a,b)=>a.paycode.localeCompare(b.paycode,undefined,{numeric:true})):[],[result,employees]);
- const shown=useMemo(()=>{const q=search.trim().toLowerCase();return q?resultList.filter(e=>[e.name,e.paycode,e.cardNo].join(' ').toLowerCase().includes(q)):resultList;},[resultList,search]);
+ const shown=useMemo(()=>{if(!search.trim())return resultList;const test=searcher(search);return resultList.filter(e=>test([e.name,e.paycode,e.cardNo,e.department],employeeFields(e)));},[resultList,search]);
+ const [tickTerms,setTickTerms]=useState<string[]>([]);
+ const bonusHay=(e:Employee):[SearchHay,Record<string,SearchText>|undefined]=>[[e.name,e.paycode,e.cardNo,e.department],employeeFields(e)];
+ const applyTerms=(next:string[])=>{setTickTerms(next);setAllTicked(false);setExceptions(new Set(matchTerms(next,resultList,bonusHay).map(e=>e.id)));};
  const isTicked=(id:string)=>allTicked?!exceptions.has(id):exceptions.has(id);const tickedCount=resultList.filter(e=>isTicked(e.id)).length;
  const formEmployees=useMemo(()=>data?employees.filter(e=>{const r=data.rows.get(e.id);return !!r&&sum(r,'bon')+sum(r,'exg')>0;}):[],[data,employees]);
 
@@ -176,8 +186,8 @@ export function BonusReports({dataset,employees,companyName,onClose}:{dataset:st
    const missing=ks.filter((_,i)=>!sal[i].salaries.length);const due=[...out.rows.values()].filter(r=>sum(r,'bon')+sum(r,'exg')>0).length;const cleared=out.rows.size-due;
    setResult({source:'processed',from,to,rows:out.rows});setAllTicked(true);setExceptions(new Set());setLimit(200);setSearch('');
    setStatus([`${due} employees have a bonus for ${mLabel(from)} to ${mLabel(to)}.`,cleared?`${cleared} employees with a bonus saved earlier have none now; Save sets their bonus for these months to 0.`:'',missing.length===ks.length?'No salary is saved in this period.':missing.length?`No salary saved for ${missing.map(mLabel).join(', ')}.`:'',
-    net?'Wages = net salary.':out.heads?`Wages = the ${out.heads} earning heads ticked “Bonus”.`:'No earning head is ticked “Bonus”: wages = gross salary.',
-    !out.bonusTicks?'No employee has “Bonus Allow” ticked in Employee Entry, so every employee was processed.':'',!out.exgTicks?'No employee has “Bonus Exg.” ticked, so ex-gratia was worked out for everyone.':''].filter(Boolean).join(' '));
+    net?'Wages = net salary.':out.heads?`Wages = the ${out.heads} earning heads ticked â€œBonusâ€.`:'No earning head is ticked â€œBonusâ€: wages = gross salary.',
+    !out.bonusTicks?'No employee has â€œBonus Allowâ€ ticked in Employee Entry, so every employee was processed.':'',!out.exgTicks?'No employee has â€œBonus Exg.â€ ticked, so ex-gratia was worked out for everyone.':''].filter(Boolean).join(' '));
   }catch(e){setError((e as Error).message);}finally{setBusy(false);}
  }
  // Writes the ticked processed rows to tbbon, one master-save per employee (existing rows are updated with their current revision).
@@ -195,7 +205,7 @@ export function BonusReports({dataset,employees,companyName,onClose}:{dataset:st
  function openForm(which:0|1){formRef.current?.querySelectorAll<HTMLButtonElement>('.rpt-tabs button')[which]?.click();setTab('form');}
  function toggle(id:string){setExceptions(prev=>{const next=new Set(prev);if(next.has(id))next.delete(id);else next.add(id);return next;});}
  const total=(p:Part)=>resultList.reduce((s,e)=>s+sum(result!.rows.get(e.id)!,p),0);
- const months=fyMonths.slice(3,15).map((m,i)=>({k:i+4,label:m.label}));
+ const months=fy.slice(3,15).map((m,i)=>({k:i+4,label:m.label}));
 
  return <div className="bon-reports">
   {tab==='calc'&&<div className="rpt-window">
@@ -204,17 +214,17 @@ export function BonusReports({dataset,employees,companyName,onClose}:{dataset:st
     <div className="bon-top">
      <div className="bon-params">{FIELDS.map(([k,label])=><label key={k}><span>{label}</span><input inputMode="decimal" value={value(k)} disabled={busy||!!saving} onChange={e=>setValues(v=>({...v,[k]:e.target.value}))}/></label>)}</div>
      <label className="bon-check"><input type="checkbox" checked={net} disabled={busy||!!saving} onChange={e=>setNet(e.target.checked)}/>Net Earning</label>
-     <div className="bon-months"><label><span>From Month</span><select value={from} disabled={busy||!!saving} onChange={e=>setFrom(Number(e.target.value))}>{months.map(m=><option key={m.k} value={m.k}>{m.label}</option>)}</select></label>
-      <label><span>To Month</span><select value={to} disabled={busy||!!saving} onChange={e=>setTo(Number(e.target.value))}>{months.map(m=><option key={m.k} value={m.k}>{m.label}</option>)}</select></label></div>
-     <div className="bon-buttons"><button type="button" disabled={busy||!!saving} onClick={()=>void process()}>{busy?'Please Wait…':'Process'}</button>
-      <button type="button" disabled={!result||busy||!!saving||!tickedCount} onClick={()=>setConfirm(true)}>{saving?`Saving ${saving[0]} of ${saving[1]}…`:'Save Bonus'}</button>
+     <div className="bon-months"><label><span>Months</span><MonthRangePicker min={mValue(4)} max={mValue(15)} disabled={busy||!!saving} from={mValue(from)} to={mValue(to)} onChange={(a,b)=>{const k=(v:string)=>fy.findIndex(m=>m.value===v)+1;setFrom(k(a));setTo(k(b));}}/></label></div>
+     <div className="bon-buttons"><button type="button" disabled={busy||!!saving} onClick={()=>void process()}>{busy?'Please Waitâ€¦':'Process'}</button>
+      <button type="button" disabled={!result||busy||!!saving||!tickedCount} onClick={()=>setConfirm(true)}>{saving?`Saving ${saving[0]} of ${saving[1]}â€¦`:'Save Bonus'}</button>
       <button type="button" disabled={!!saving} onClick={onClose}>Close</button></div>
     </div>
-    <p className="rpt-note">Each month: wages above <b>Bonus Limit</b> earn no bonus, wages above <b>Bonus Amt.</b> count as Bonus Amt., bonus = bonus wages × Bonus %. Ex-gratia uses Exg. Limit, Exg. Amt. and Ex-Gratia% the same way. Save Bonus stores the ticked employees in the bonus table; the Selecion and Report tabs print the processed figures.</p>
+    <p className="rpt-note">Each month: wages above <b>Bonus Limit</b> earn no bonus, wages above <b>Bonus Amt.</b> count as Bonus Amt., bonus = bonus wages Ã— Bonus %. Ex-gratia uses Exg. Limit, Exg. Amt. and Ex-Gratia% the same way. Save Bonus stores the ticked employees in the bonus table; the Selecion and Report tabs print the processed figures.</p>
     {error&&<ErrorMessage message={error}/>}
     {status&&<p className="bon-status">{status}</p>}
     {result&&<div className="bon-result">
-     <div className="rpt-grid-head"><input aria-label="Find employee in result" className="rpt-find" value={search} onChange={e=>{setSearch(e.target.value);setLimit(200);}} placeholder="Find"/><label><input type="checkbox" checked={allTicked&&exceptions.size===0} onChange={e=>{setAllTicked(e.target.checked);setExceptions(new Set());}}/>Checked For All Employee</label><span className="subtle">{tickedCount} of {resultList.length} ticked to save</span></div>
+     <div className="rpt-grid-head"><input aria-label="Find employee in result" className="rpt-find" value={search} onChange={e=>{const v=e.target.value;setSearch(v);setLimit(200);if(v.trim()&&allTicked&&exceptions.size===0&&tickTerms.length===0){const test=searcher(v);if(resultList.some(x=>test([x.name,x.paycode,x.cardNo,x.department],employeeFields(x)))){setAllTicked(false);setExceptions(new Set());}}}} onKeyDown={e=>{if(e.key==='Enter'&&search.trim()){e.preventDefault();const next=addTerms(tickTerms,search);if(next.length!==tickTerms.length){applyTerms(next);setSearch('');}}}} title="Enter = add to the list; only the listed employees are ticked" placeholder="Find (101, 102 … then Enter)"/><label><input type="checkbox" checked={allTicked&&exceptions.size===0} onChange={e=>{setAllTicked(e.target.checked);setExceptions(new Set());setTickTerms([]);}}/>Checked For All Employee</label><span className="subtle">{tickedCount} of {resultList.length} ticked to save</span>{search.trim()&&<FoundActions found={shown.length} onOnly={()=>{setTickTerms([]);setAllTicked(false);setExceptions(new Set(shown.map(x=>x.id)));}} onAdd={()=>{setAllTicked(false);setExceptions(new Set([...resultList.filter(x=>isTicked(x.id)).map(x=>x.id),...shown.map(x=>x.id)]));}}/>}</div>
+     <TickChips terms={tickTerms} found={matchTerms(tickTerms,resultList,bonusHay).length} onRemove={t=>{const next=tickTerms.filter(x=>x!==t);if(next.length)applyTerms(next);else{setTickTerms([]);setAllTicked(true);setExceptions(new Set());}}} onClear={()=>{setTickTerms([]);setAllTicked(true);setExceptions(new Set());}}/>
      <div className="bon-grid"><table><thead><tr><th/><th>Paycode</th><th>Employee Name</th><th>Days</th><th>Total Earning</th><th>Bonus Wages</th><th>Bonus</th><th>Exg. Wages</th><th>Ex-Gratia</th><th>Total</th></tr></thead>
       <tbody>{shown.slice(0,limit).map(e=>{const r=result.rows.get(e.id)!;return <tr key={e.id}><td><input type="checkbox" aria-label={'Save bonus of '+e.name} checked={isTicked(e.id)} onChange={()=>toggle(e.id)}/></td><td>{e.paycode}</td><td>{e.name}</td><td className="num">{nz(sum(r,'day'))}</td><td className="num">{n2(sum(r,'tearn'))}</td><td className="num">{n2(sum(r,'bwage'))}</td><td className="num">{n2(sum(r,'bon'))}</td><td className="num">{n2(sum(r,'ewage'))}</td><td className="num">{n2(sum(r,'exg'))}</td><td className="num">{n2(sum(r,'bon')+sum(r,'exg'))}</td></tr>;})}
        {!resultList.length&&<tr><td colSpan={10} className="bon-empty">No employee has a bonus for this period.</td></tr>}</tbody>

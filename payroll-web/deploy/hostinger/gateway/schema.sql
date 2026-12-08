@@ -90,8 +90,30 @@ CREATE TABLE IF NOT EXISTS hr_write_guard (id TEXT COLLATE "C" PRIMARY KEY, ok I
 CREATE TABLE IF NOT EXISTS activity_log (
   id TEXT COLLATE "C" PRIMARY KEY, owner TEXT COLLATE "C" NOT NULL, ts TEXT COLLATE "C" NOT NULL, actor TEXT COLLATE "C" NOT NULL, role TEXT COLLATE "C" NOT NULL DEFAULT '',
   dataset TEXT COLLATE "C" NOT NULL DEFAULT '', kind TEXT COLLATE "C" NOT NULL, screen TEXT COLLATE "C" NOT NULL DEFAULT '', summary TEXT COLLATE "C" NOT NULL,
-  detail TEXT COLLATE "C" NOT NULL DEFAULT '', ok INTEGER NOT NULL DEFAULT 1
+  detail TEXT COLLATE "C" NOT NULL DEFAULT '', ok INTEGER NOT NULL DEFAULT 1,
+  ip TEXT COLLATE "C" NOT NULL DEFAULT '', geo TEXT COLLATE "C" NOT NULL DEFAULT ''
 );
+-- The address and the browser location came later: a log made before gets the two columns at the next start (this file runs at every start; the app's own
+-- SQLite setup text is not sent to PostgreSQL, see lib/pg-gateway-client.ts exec).
+ALTER TABLE activity_log ADD COLUMN IF NOT EXISTS ip TEXT COLLATE "C" NOT NULL DEFAULT '';
+ALTER TABLE activity_log ADD COLUMN IF NOT EXISTS geo TEXT COLLATE "C" NOT NULL DEFAULT '';
+ALTER TABLE activity_log ADD COLUMN IF NOT EXISTS req TEXT COLLATE "C" NOT NULL DEFAULT '';
+ALTER TABLE activity_log ADD COLUMN IF NOT EXISTS sid TEXT COLLATE "C" NOT NULL DEFAULT '';
+ALTER TABLE activity_log ADD COLUMN IF NOT EXISTS ua TEXT COLLATE "C" NOT NULL DEFAULT '';
+ALTER TABLE activity_log ADD COLUMN IF NOT EXISTS method TEXT COLLATE "C" NOT NULL DEFAULT '';
+ALTER TABLE activity_log ADD COLUMN IF NOT EXISTS path TEXT COLLATE "C" NOT NULL DEFAULT '';
+ALTER TABLE activity_log ADD COLUMN IF NOT EXISTS status TEXT COLLATE "C" NOT NULL DEFAULT '';
+ALTER TABLE activity_log ADD COLUMN IF NOT EXISTS ms TEXT COLLATE "C" NOT NULL DEFAULT '';
+-- Deep activity log: every changed record field by field (what it was before and after), linked to the request and the browser tab; rows are only ever added.
+CREATE TABLE IF NOT EXISTS activity_changes (
+  id TEXT COLLATE "C" PRIMARY KEY, owner TEXT COLLATE "C" NOT NULL, ts TEXT COLLATE "C" NOT NULL, actor TEXT COLLATE "C" NOT NULL, role TEXT COLLATE "C" NOT NULL DEFAULT '',
+  dataset TEXT COLLATE "C" NOT NULL DEFAULT '', req TEXT COLLATE "C" NOT NULL DEFAULT '', sid TEXT COLLATE "C" NOT NULL DEFAULT '', tbl TEXT COLLATE "C" NOT NULL, op TEXT COLLATE "C" NOT NULL,
+  emp TEXT COLLATE "C" NOT NULL DEFAULT '', period TEXT COLLATE "C" NOT NULL DEFAULT '', rec_key TEXT COLLATE "C" NOT NULL DEFAULT '', label TEXT COLLATE "C" NOT NULL DEFAULT '',
+  diff TEXT COLLATE "C" NOT NULL DEFAULT '', ip TEXT COLLATE "C" NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS activity_changes_ts ON activity_changes (owner, ts);
+CREATE INDEX IF NOT EXISTS activity_changes_req ON activity_changes (owner, req);
+CREATE INDEX IF NOT EXISTS activity_changes_emp ON activity_changes (owner, emp, ts);
 CREATE INDEX IF NOT EXISTS activity_log_actor ON activity_log (owner, actor, ts);
 CREATE INDEX IF NOT EXISTS activity_log_ts ON activity_log (owner, ts);
 

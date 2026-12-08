@@ -1,5 +1,20 @@
 import {logEvent} from './activity-client';
-export async function requestJson<T>(url:string,init?:RequestInit):Promise<T>{const response=await fetch(url,{...init,cache:'no-store'});const data=await response.json() as T & {error?:string};if(!response.ok)throw new Error(data.error||'Something went wrong. Please try again.');return data;}
+import {askPassword} from './ask-password';
+export async function requestJson<T>(url:string,init?:RequestInit):Promise<T>{
+ // A big change is answered 428 (password needed): the password is asked and the same request is sent again with it; the sign-in layer checks it (403 password-wrong asks again).
+ let password='';
+ for(let attempt=0;attempt<4;attempt++){
+  const headers=new Headers(init?.headers);if(password)headers.set('X-Confirm-Password',password);
+  const response=await fetch(url,{...init,headers,cache:'no-store'});const data=await response.json().catch(()=>({})) as T & {error?:string;code?:string};
+  if(response.status===428||(response.status===403&&data.code==='password-wrong')){
+   const given=await askPassword(response.status===428?data.error||'Enter your password to make this change.':'The password is wrong. Try again.');
+   if(!given)throw new Error('Cancelled: nothing was changed.');
+   password=given;continue;
+  }
+  if(!response.ok)throw new Error(data.error||'Something went wrong. Please try again.');return data;
+ }
+ throw new Error('The password was not accepted.');
+}
 export async function saveRecord<T>(action:string,data:unknown):Promise<T>{const result=await requestJson<{record:T}>('/api/records',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,data})});return result.record;}
 export async function deleteRecord(action:string,id:string,revision:number){return requestJson('/api/records',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,id,revision})});}
 // A cell is text, a number, or a live Excel formula ({f:'ROUND(D3*E3,0)',v:<value shown before Excel recalculates>}).

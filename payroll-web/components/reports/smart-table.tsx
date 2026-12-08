@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useMemo,useRef,useState,type KeyboardEvent as ReactKeyboardEvent,type MouseEvent as ReactMouseEvent,type ReactNode} from 'react';
 import {createPortal} from 'react-dom';
+import {searcher,SEARCH_HINT} from '@/lib/smart-search';
 import {ArrowDown,ArrowUp,ChartColumn,ChevronDown,ChevronLeft,ChevronRight,Columns3,Download,Funnel,Printer,RotateCcw,Search,X} from 'lucide-react';
 import {toast} from 'sonner';
 import {exportExcel,type XlCell} from '@/lib/client-api';
@@ -69,13 +70,14 @@ export function SmartView({table,onPrint,active=true}:{table:SmartTable;onPrint:
 
  // the rows that pass the quick filter, the search and the column filters
  const chipDef=spec?.chips?.find(c=>c.id===chip);
- const passing=useMemo(()=>{const words=q.trim().toLowerCase().split(/\s+/).filter(Boolean);const out:number[]=[];
+ const passing=useMemo(()=>{const test=q.trim()?searcher(q):null;const heads=columns.map(c=>nodeText(c.h).toLowerCase().replace(/[^a-z0-9]+/g,''));const out:number[]=[];
   for(let r=0;r<texts.length;r++){
    if(chipDef&&!chipDef.test(r))continue;
    let ok=true;for(const [col,set] of filters){if(!set.has(texts[r][col]||'')){ok=false;break;}}if(!ok)continue;
-   if(words.length){const hay=texts[r].join(' ').toLowerCase();if(!words.every(w=>hay.includes(w)))continue;}
+   // several words, "exact words", -leave out, a|b, and column:word (the column heading without spaces, e.g. dept:stitching)
+   if(test&&!test(texts[r],Object.fromEntries(heads.map((h,i)=>[h,texts[r][i]]))))continue;
    out.push(r);}
-  return out;},[texts,q,chipDef,filters]);
+  return out;},[texts,q,chipDef,filters,columns]);
  // the sort (stable), then the groups (A-Z) with their rows in that order
  const ordered=useMemo(()=>{if(!sort)return passing;const k:SortKey[]=texts.map(r=>sortKey(r[sort.col]||''));return [...passing].sort((a,b)=>compareKeys(k[a],k[b],sort.dir)||a-b);},[passing,sort,texts]);
  const groups=useMemo(()=>{if(groupCol===null)return null;const by=new Map<string,number[]>();for(const r of ordered){const g=texts[r][groupCol]||'';const l=by.get(g);if(l)l.push(r);else by.set(g,[r]);}
@@ -140,7 +142,7 @@ export function SmartView({table,onPrint,active=true}:{table:SmartTable;onPrint:
       return <button key={c.id} type="button" className={'rpt-sm-chip'+(c.tone?' t-'+c.tone:'')+(chip===c.id?' is-on':'')} aria-pressed={chip===c.id} onClick={()=>setChip(c.id)} title={d===null?undefined:`${d>0?'+':''}${d} against ${spec.chipLabel||'before'}`}>
        <span className="n">{n}</span><span className="l">{c.label}</span>{d!==null&&d!==0&&<span className={'d '+(d>0?'up':'down')}>{d>0?'+':''}{d}</span>}</button>;})}</div>}
     <div className="rpt-sm-tools">
-     <label className="rpt-sm-search"><Search size={14}/><input ref={search} aria-label="Search the table" placeholder="Search name, paycode, department …  ( / )" value={q} onChange={e=>setQ(e.target.value)}/>{q&&<button type="button" aria-label="Clear the search" onClick={()=>setQ('')}><X size={13}/></button>}</label>
+     <label className="rpt-sm-search"><Search size={14}/><input ref={search} aria-label="Search the table" title={SEARCH_HINT} placeholder="Search name, paycode, department …  ( / )" value={q} onChange={e=>setQ(e.target.value)}/>{q&&<button type="button" aria-label="Clear the search" onClick={()=>setQ('')}><X size={13}/></button>}</label>
      <div className="rpt-menu-wrap"><button type="button" className={'rpt-sm-btn'+(groupCol!==null?' is-on':'')} aria-haspopup="menu" aria-expanded={menu==='group'} onClick={()=>setMenu(m=>m==='group'?'':'group')}>Group by: {groupCol===null?'none':label(groupCol)}<ChevronDown size={13}/></button>
       {menu==='group'&&<div className="rpt-menu" role="menu"><button type="button" role="menuitem" onClick={()=>{setGroupCol(null);setMenu('');}}>No grouping</button>{columns.map((_,i)=>label(i)&&<button key={i} type="button" role="menuitem" className={groupCol===i?'is-on':''} onClick={()=>{setGroupCol(i);setCollapsed(new Set());setMenu('');}}>{label(i)}</button>)}</div>}</div>
      <div className="rpt-menu-wrap"><button type="button" className={'rpt-sm-btn'+(hidden.size?' is-on':'')} aria-haspopup="menu" aria-expanded={menu==='cols'} onClick={()=>setMenu(m=>m==='cols'?'':'cols')} title="Show or hide columns"><Columns3 size={14}/>Columns{hidden.size?` (${shown.length}/${nCols})`:''}</button>
